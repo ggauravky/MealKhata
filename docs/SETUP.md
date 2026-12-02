@@ -119,3 +119,16 @@ paid plan instead.
   `node backend/scripts/startIsolatedE2E.js` to see the pre-setup state.
 - `npm test`, `npm run lint`, `npm run build`, `npm run verify-production-build`,
   `npm run security:check`, `npm run perf:check`.
+
+## Checking mess amounts and performance
+
+- `npm run verify:mess -- --month 2026-11` recomputes every meal day of the month directly
+  from the raw records, using an independent implementation of the pricing rules (₹50/₹70
+  per physical plate, shared plates split by sixths, overrides, skip and not-set at ₹0). It
+  compares the result with the calendar, monthly report and payment summary. It is read-only
+  and safe to run against production. It exits non-zero if any total differs.
+- `npm run perf:mongo -- --sizes 0,3,10,50` seeds disposable local databases and reports
+  database command counts and p50/p95 for the dashboard, calendar, report, payment summary,
+  settlement status, financial overview and a meal update.
+- `E2E_FRONTEND_PORT=5180 npm run e2e:browser` runs the browser test on another port when 5173
+  is in use.

@@ -1,4 +1,3 @@
-import { motion, useReducedMotion } from 'motion/react';
 import { useEffect, useLayoutEffect } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { BrandMark } from '../components/layout/BrandMark.jsx';
@@ -16,7 +15,6 @@ import { connectSocket, disconnectSocket, socket } from '../lib/socket.js';
 
 export function AppLayout() {
   const location = useLocation();
-  const reduceMotion = useReducedMotion();
   const { authenticated, role, memberId } = useAuth();
 
   // A new page starts at the top; query-string changes (dates, months, tabs) keep position.
@@ -65,22 +63,19 @@ export function AppLayout() {
           </div>
         </header>
 
-        {/* Fade the incoming page only. No exit animation: an exiting wrapper around
-            <Outlet /> would render the new route twice and delay it, and a transform
-            would break position: fixed descendants. */}
-        <motion.main
+        {/* Fade the incoming page only (CSS, see .page-enter). No exit animation: an exiting
+            wrapper around <Outlet /> would render the new route twice and delay it, and a
+            transform would break position: fixed descendants. */}
+        <main
           key={location.pathname}
-          initial={reduceMotion ? false : { opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: reduceMotion ? 0 : 0.14, ease: 'easeOut' }}
-          className="flex-1 w-full mx-auto max-w-[1160px] px-4 sm:px-6 py-6 pb-24 md:pb-12"
+          className="page-enter flex-1 w-full mx-auto max-w-[1160px] px-4 sm:px-6 py-6 pb-24 md:pb-12"
         >
           <OfflineBanner />
           <UpdateAvailableBanner />
           <IosInstallPrompt />
           <ReminderBanner />
           <Outlet />
-        </motion.main>
+        </main>
 
         <MobileNav />
       </div>

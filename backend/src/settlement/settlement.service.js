@@ -52,10 +52,9 @@ export function createSettlementService({
         };
       }
 
-      const [report, summary] = await Promise.all([
-        reports.getMonthlyReport(month),
-        summaries.getSummary(month),
-      ]);
+      // Build the month's report once and reuse it for the payment summary.
+      const report = await reports.getMonthlyReport(month);
+      const summary = await summaries.getSummary(month, { report });
 
       const blockers = [];
       if (boundary) {
@@ -88,14 +87,15 @@ export function createSettlementService({
       for (const memberId of Object.keys(summary.members ?? {})) {
         const memberSummary = summary.members[memberId];
         if (!memberSummary) continue;
+        const name = memberSummary.displayName ?? report.toDate?.members?.[memberId]?.displayName ?? memberId;
 
         if (memberSummary.remainingAmountPaise > 0) {
           blockers.push({
             type: 'remaining_balance',
             memberId,
-            displayName: report.toDate?.members?.[memberId]?.displayName ?? memberId,
+            displayName: name,
             amountPaise: memberSummary.remainingAmountPaise,
-            message: `${memberId} has remaining balance to settle.`,
+            message: `${name} has remaining balance to settle.`,
           });
         }
 
@@ -103,9 +103,9 @@ export function createSettlementService({
           blockers.push({
             type: 'overpayment',
             memberId,
-            displayName: report.toDate?.members?.[memberId]?.displayName ?? memberId,
+            displayName: name,
             amountPaise: memberSummary.overpaidAmountPaise,
-            message: `Blocked: ${memberId} is overpaid. Correct the payment ledger before closing.`,
+            message: `Blocked: ${name} is overpaid. Correct the payment ledger before closing.`,
           });
         }
       }
@@ -144,10 +144,9 @@ export function createSettlementService({
         throw new HttpError(409, primaryBlocker, { blockers: status.blockers });
       }
 
-      const [report, summary] = await Promise.all([
-        reports.getMonthlyReport(month),
-        summaries.getSummary(month),
-      ]);
+      // Build the month's report once and reuse it for the payment summary.
+      const report = await reports.getMonthlyReport(month);
+      const summary = await summaries.getSummary(month, { report });
 
       const members = {};
       const studentIds = [...new Set([

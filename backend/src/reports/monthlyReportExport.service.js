@@ -205,11 +205,13 @@ export function createMonthlyReportExportService({
       const comparison = compareLogicalMonths(month, currentMonth);
       const periodType = comparison < 0 ? 'past' : comparison > 0 ? 'future' : 'current';
 
+      const reportPromise = reports.getMonthlyReport(month);
       const [monthMealData, monthlyReport, paymentSummary, paymentHistory, activeSettlement, rateData] =
         await Promise.all([
           meals.getMonth(month),
-          reports.getMonthlyReport(month),
-          summaries.getSummary(month),
+          reportPromise,
+          // Reuse the report built above instead of computing the month a third time.
+          reportPromise.then((report) => summaries.getSummary(month, { report })),
           payments.findHistoryByMonth(month),
           settlements.getActiveSettlement(month),
           rates.getRate(month),

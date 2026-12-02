@@ -33,6 +33,7 @@ export function validatePlateAllocation(allocation, { participants, maxPhysicalP
   }
 
   const memberTotalUnits = Object.fromEntries(participantIds.map((id) => [id, 0]));
+  const participantSet = new Set(participantIds);
 
   for (let i = 0; i < plates.length; i += 1) {
     const plate = plates[i];
@@ -44,7 +45,7 @@ export function validatePlateAllocation(allocation, { participants, maxPhysicalP
     let plateTotal = 0;
 
     for (const key of Object.keys(shares)) {
-      if (!participantIds.includes(key)) {
+      if (!participantSet.has(key)) {
         throw new Error(`Unknown member '${key}' on plate #${i + 1}`);
       }
     }
@@ -91,9 +92,10 @@ export function getEffectiveMealAllocation({ statuses = {}, customAllocation = n
   const participantIds = resolveMealParticipants(participants);
   let result;
   if (customAllocation && customAllocation.mode === ALLOCATION_MODES.CUSTOM && Array.isArray(customAllocation.plates)) {
+    const participantSet = new Set(participantIds);
     for (const plate of customAllocation.plates) {
       for (const studentId of Object.keys(plate.shares ?? {})) {
-        if (!participantIds.includes(studentId)) {
+        if (!participantSet.has(studentId)) {
           throw new TypeError(`Unknown participant '${studentId}' in stored meal allocation`);
         }
       }
@@ -196,11 +198,14 @@ export function splitMealCost({
   if (!Number.isSafeInteger(pricePaise) || pricePaise < 0 || !Number.isSafeInteger(totalCostPaise)) {
     throw new TypeError('Meal price and total cost must be safe non-negative integer paise');
   }
+  // Set lookups keep validation linear in the number of share entries (plates carry an
+  // entry for every participant, so an array scan here made each meal O(N^3)).
+  const participantSet = new Set(participantIds);
   for (const plate of plates) {
     const entries = Object.entries(plate.shares ?? {});
     let units = 0;
     for (const [studentId, shareUnits] of entries) {
-      if (!participantIds.includes(studentId)) throw new TypeError(`Unknown participant '${studentId}' in meal allocation`);
+      if (!participantSet.has(studentId)) throw new TypeError(`Unknown participant '${studentId}' in meal allocation`);
       if (!Number.isInteger(shareUnits) || shareUnits < 0 || shareUnits > SHARE_UNITS_PER_PLATE) {
         throw new TypeError('Meal share units must be integers from 0 to 6');
       }
@@ -260,11 +265,12 @@ export function splitMealCost({
     throw new TypeError('Meal allocation cannot conserve the exact plate cost');
   }
   const priorityOrder = getDeterministicRotation(date, mealType, participantIds);
+  const priorityRank = new Map(priorityOrder.map((id, index) => [id, index]));
 
   const sortedMembers = [...participantIds].sort((a, b) => {
     const remDiff = remainders[b] - remainders[a];
     if (remDiff !== 0) return remDiff;
-    return priorityOrder.indexOf(a) - priorityOrder.indexOf(b);
+    return priorityRank.get(a) - priorityRank.get(b);
   });
 
   const finalAmounts = { ...baseAmounts };

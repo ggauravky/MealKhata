@@ -20,7 +20,9 @@
     "db:restore": "node scripts/restoreDatabase.js",
     "perf:check": "node -e \"process.env.NODE_ENV='test'; import('./scripts/perfCheck.js')\"",
     "release:check": "node scripts/releaseCheck.js",
-    "release:smoke": "node scripts/releaseSmoke.js"
+    "release:smoke": "node scripts/releaseSmoke.js",
+    "perf:mongo": "node scripts/perfCheckMongo.js",
+    "verify:mess": "node scripts/verifyMess.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

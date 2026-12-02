@@ -44,6 +44,196 @@ export function createFinancialOverviewService({
     return comparison < 0 ? 'past' : comparison > 0 ? 'future' : 'current';
   }
 
+  /**
+   * One member's overview from month-wide data that is identical for every member
+   * (mess summary, settlement, expense list). The household overview loads that data once
+   * instead of rebuilding the whole month's report for each member.
+   */
+  async function buildMemberOverview({ memberId, month, shared, credits: preloadedCredits = null }) {
+    const periodType = getPeriodType(month);
+    const { isMessClosed, activeSettlement, messSummary, expenseList } = shared;
+    const [roomOverview, expenseSummary, credits, student] = await Promise.all([
+      roomFees.getMemberOverview({ memberId, targetMonth: month }),
+      expenses.getMemberExpenseSummary(month, memberId),
+      preloadedCredits ?? creditReader.listOpenForMember(memberId),
+      students ? students.assertKnown(memberId).catch((error) => {
+        if (error?.statusCode === 404) return null;
+        throw error;
+      }) : null,
+    ]);
+
+    // 1. Mess Domain
+    let messBillPaise = 0;
+    let messPaidPaise = 0;
+    let messRemainingPaise = 0;
+    let messOverpaidPaise = 0;
+    let messStatus = OVERALL_PAYMENT_STATUSES.NO_DUE;
+    let projectedBillPaise = null;
+
+    if (isMessClosed && activeSettlement?.snapshot?.members?.[memberId]) {
+      const snap = activeSettlement.snapshot.members[memberId];
+      messBillPaise = snap.billAmountPaise || 0;
+      messPaidPaise = snap.paidAmountPaise || 0;
+      messRemainingPaise = snap.remainingAmountPaise || 0;
+      messOverpaidPaise = snap.overpaidAmountPaise || 0;
+      messStatus = 'closed';
+    } else if (messSummary?.members?.[memberId]) {
+      const mm = messSummary.members[memberId];
+      messBillPaise = mm.billAmountPaise || 0;
+      messPaidPaise = mm.paidAmountPaise || 0;
+      messRemainingPaise = mm.remainingAmountPaise || 0;
+      messOverpaidPaise = mm.overpaidAmountPaise || 0;
+      messStatus = mm.status;
+      projectedBillPaise = mm.projectedBillAmountPaise || null;
+    }
+
+    // 2. Room Fees Domain
+    let chargeIssued = false;
+    let roomIssuedChargePaise = 0;
+    let roomPaidPaise = 0;
+    let roomRemainingPaise = 0;
+    let roomOverpaidPaise = 0;
+    let roomStatus = OVERALL_PAYMENT_STATUSES.NOT_ISSUED;
+    let roomDueDate = null;
+    let roomNumber = roomOverview?.currentRoom?.roomNumber || null;
+    const scheduledFeePaise = roomOverview?.scheduledFeePaise || null;
+
+    const currentCharge = roomOverview?.currentMonthCharge;
+    if (currentCharge && currentCharge.status !== 'cancelled') {
+      chargeIssued = true;
+      roomIssuedChargePaise = currentCharge.finalBillAmountPaise || 0;
+      roomPaidPaise = currentCharge.paidAmountPaise || 0;
+      roomRemainingPaise = currentCharge.remainingAmountPaise || 0;
+      roomOverpaidPaise = currentCharge.overpaidAmountPaise || 0;
+      roomStatus = currentCharge.paymentStatus;
+      roomDueDate = currentCharge.dueDate;
+      roomNumber = currentCharge.roomNumber || roomNumber;
+    }
+
+    // 3. Other Expenses Domain
+    const spendingSharePaise = expenseSummary?.spendingSharePaise || 0;
+    const merchantSpendingPaise = expenseSummary?.paidMerchantsPaise || 0;
+    const owedToOthersPaise = expenseSummary?.iOweOthersPaise || 0;
+    const owedToMePaise = expenseSummary?.owedToMePaise || 0;
+
+    // Extract specific itemized debts and receivables for detailed view
+    const debtsOwed = [];
+    const receivables = [];
+
+    for (const exp of expenseList || []) {
+      if (exp.status === 'voided') continue;
+
+      // Is member a debtor to the payer?
+      if (exp.paidByMemberId !== memberId) {
+        const alloc = (exp.allocations || []).find((a) => a.memberId === memberId);
+        if (alloc) {
+          const memberShare = exp.memberShares?.find((s) => s.memberId === memberId);
+          const remaining = memberShare ? memberShare.remainingOwedPaise : alloc.amountPaise;
+          if (remaining > 0) {
+            debtsOwed.push({
+              expenseId: exp.expenseId,
+              title: exp.title,
+              date: exp.date,
+              category: exp.category,
+              toMemberId: exp.paidByMemberId,
+              amountPaise: remaining,
+            });
+          }
+        }
+      }
+
+      // Is member the merchant payer who is owed reimbursements?
+      if (exp.paidByMemberId === memberId) {
+        for (const share of exp.memberShares || []) {
+          if (share.memberId !== memberId && share.remainingOwedPaise > 0) {
+            receivables.push({
+              expenseId: exp.expenseId,
+              title: exp.title,
+              date: exp.date,
+              category: exp.category,
+              fromMemberId: share.memberId,
+              amountPaise: share.remainingOwedPaise,
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Canonical Combined Totals (Section 7)
+    const outstandingPayablePaise = messRemainingPaise + roomRemainingPaise + owedToOthersPaise;
+    const receivablePaise = owedToMePaise;
+    const personalTrackedCostPaise = messBillPaise + roomIssuedChargePaise + spendingSharePaise;
+    const unallocatedCreditPaise = credits.reduce(
+      (sum, credit) => sum + (credit.remainingAmountPaise || 0),
+      0,
+    );
+
+    let overallStatus = OVERALL_PAYMENT_STATUSES.PENDING;
+    if (outstandingPayablePaise === 0) {
+      overallStatus = personalTrackedCostPaise > 0 ? OVERALL_PAYMENT_STATUSES.PAID : OVERALL_PAYMENT_STATUSES.NO_DUE;
+    } else if (messPaidPaise > 0 || roomPaidPaise > 0) {
+      overallStatus = OVERALL_PAYMENT_STATUSES.PARTIAL;
+    }
+
+    const rawOverview = {
+      memberId,
+      displayName: student?.displayName ?? null,
+      month,
+      periodType,
+      generatedAt: now().toISOString(),
+      mess: {
+        billPaise: messBillPaise,
+        paidPaise: messPaidPaise,
+        remainingPaise: messRemainingPaise,
+        overpaidPaise: messOverpaidPaise,
+        status: messStatus,
+        isClosed: isMessClosed,
+        projectedBillPaise,
+      },
+      room: {
+        chargeIssued,
+        issuedChargePaise: roomIssuedChargePaise,
+        paidPaise: roomPaidPaise,
+        remainingPaise: roomRemainingPaise,
+        overpaidPaise: roomOverpaidPaise,
+        status: roomStatus,
+        dueDate: roomDueDate,
+        roomNumber,
+        scheduledFeePaise,
+      },
+      expenses: {
+        spendingSharePaise,
+        merchantSpendingPaise,
+        owedToOthersPaise,
+        owedToMePaise,
+        debtsOwed,
+        receivables,
+      },
+      combined: {
+        outstandingPayablePaise,
+        receivablePaise,
+        personalTrackedCostPaise,
+        overallStatus,
+        unallocatedCreditPaise,
+        financialRelationshipSettled: outstandingPayablePaise === 0 && unallocatedCreditPaise === 0,
+      },
+      credits: {
+        unallocatedCreditPaise,
+        unresolvedItems: credits.map((credit) => ({
+          code: 'UNALLOCATED_CREDIT_PENDING',
+          creditId: credit.creditId,
+          amountPaise: credit.remainingAmountPaise,
+          sourceDepositTransactionId: credit.sourceDepositTransactionId,
+        })),
+      },
+    };
+
+    // Exact mathematical check before returning
+    reconcileMemberFinances(rawOverview);
+
+    return serializeMemberOverview(rawOverview);
+  }
+
   return Object.freeze({
     /**
      * Get authoritative financial overview for an individual member in a specific month.
@@ -58,194 +248,14 @@ export function createFinancialOverviewService({
         throw new HttpError(400, `Invalid member ID: ${memberId}`);
       }
 
-      const periodType = getPeriodType(month);
-
-      // Concurrently query the 3 authoritative domain services
-      const [isMessClosed, activeSettlement, messSummary, roomOverview, expenseSummary, expenseList, credits] =
-        await Promise.all([
-          settlements.isMonthClosed(month),
-          settlements.getActiveSettlement(month),
-          paymentSummaries.getSummary(month),
-          roomFees.getMemberOverview({ memberId, targetMonth: month }),
-          expenses.getMemberExpenseSummary(month, memberId),
-          expenses.listExpensesByMonth(month, { actorRole: ROLES.ADMIN, actorMemberId: memberId }),
-          creditReader.listOpenForMember(memberId),
-        ]);
-
-      // 1. Mess Domain
-      const student = students ? await students.assertKnown(memberId).catch((error) => {
-        if (error?.statusCode === 404) return null;
-        throw error;
-      }) : null;
-      let messBillPaise = 0;
-      let messPaidPaise = 0;
-      let messRemainingPaise = 0;
-      let messOverpaidPaise = 0;
-      let messStatus = OVERALL_PAYMENT_STATUSES.NO_DUE;
-      let projectedBillPaise = null;
-
-      if (isMessClosed && activeSettlement?.snapshot?.members?.[memberId]) {
-        const snap = activeSettlement.snapshot.members[memberId];
-        messBillPaise = snap.billAmountPaise || 0;
-        messPaidPaise = snap.paidAmountPaise || 0;
-        messRemainingPaise = snap.remainingAmountPaise || 0;
-        messOverpaidPaise = snap.overpaidAmountPaise || 0;
-        messStatus = 'closed';
-      } else if (messSummary?.members?.[memberId]) {
-        const mm = messSummary.members[memberId];
-        messBillPaise = mm.billAmountPaise || 0;
-        messPaidPaise = mm.paidAmountPaise || 0;
-        messRemainingPaise = mm.remainingAmountPaise || 0;
-        messOverpaidPaise = mm.overpaidAmountPaise || 0;
-        messStatus = mm.status;
-        projectedBillPaise = mm.projectedBillAmountPaise || null;
-      }
-
-      // 2. Room Fees Domain
-      let chargeIssued = false;
-      let roomIssuedChargePaise = 0;
-      let roomPaidPaise = 0;
-      let roomRemainingPaise = 0;
-      let roomOverpaidPaise = 0;
-      let roomStatus = OVERALL_PAYMENT_STATUSES.NOT_ISSUED;
-      let roomDueDate = null;
-      let roomNumber = roomOverview?.currentRoom?.roomNumber || null;
-      const scheduledFeePaise = roomOverview?.scheduledFeePaise || null;
-
-      const currentCharge = roomOverview?.currentMonthCharge;
-      if (currentCharge && currentCharge.status !== 'cancelled') {
-        chargeIssued = true;
-        roomIssuedChargePaise = currentCharge.finalBillAmountPaise || 0;
-        roomPaidPaise = currentCharge.paidAmountPaise || 0;
-        roomRemainingPaise = currentCharge.remainingAmountPaise || 0;
-        roomOverpaidPaise = currentCharge.overpaidAmountPaise || 0;
-        roomStatus = currentCharge.paymentStatus;
-        roomDueDate = currentCharge.dueDate;
-        roomNumber = currentCharge.roomNumber || roomNumber;
-      }
-
-      // 3. Other Expenses Domain
-      const spendingSharePaise = expenseSummary?.spendingSharePaise || 0;
-      const merchantSpendingPaise = expenseSummary?.paidMerchantsPaise || 0;
-      const owedToOthersPaise = expenseSummary?.iOweOthersPaise || 0;
-      const owedToMePaise = expenseSummary?.owedToMePaise || 0;
-
-      // Extract specific itemized debts and receivables for detailed view
-      const debtsOwed = [];
-      const receivables = [];
-
-      for (const exp of expenseList || []) {
-        if (exp.status === 'voided') continue;
-
-        // Is member a debtor to the payer?
-        if (exp.paidByMemberId !== memberId) {
-          const alloc = (exp.allocations || []).find((a) => a.memberId === memberId);
-          if (alloc) {
-            const memberShare = exp.memberShares?.find((s) => s.memberId === memberId);
-            const remaining = memberShare ? memberShare.remainingOwedPaise : alloc.amountPaise;
-            if (remaining > 0) {
-              debtsOwed.push({
-                expenseId: exp.expenseId,
-                title: exp.title,
-                date: exp.date,
-                category: exp.category,
-                toMemberId: exp.paidByMemberId,
-                amountPaise: remaining,
-              });
-            }
-          }
-        }
-
-        // Is member the merchant payer who is owed reimbursements?
-        if (exp.paidByMemberId === memberId) {
-          for (const share of exp.memberShares || []) {
-            if (share.memberId !== memberId && share.remainingOwedPaise > 0) {
-              receivables.push({
-                expenseId: exp.expenseId,
-                title: exp.title,
-                date: exp.date,
-                category: exp.category,
-                fromMemberId: share.memberId,
-                amountPaise: share.remainingOwedPaise,
-              });
-            }
-          }
-        }
-      }
-
-      // 4. Canonical Combined Totals (Section 7)
-      const outstandingPayablePaise = messRemainingPaise + roomRemainingPaise + owedToOthersPaise;
-      const receivablePaise = owedToMePaise;
-      const personalTrackedCostPaise = messBillPaise + roomIssuedChargePaise + spendingSharePaise;
-      const unallocatedCreditPaise = credits.reduce(
-        (sum, credit) => sum + (credit.remainingAmountPaise || 0),
-        0,
-      );
-
-      let overallStatus = OVERALL_PAYMENT_STATUSES.PENDING;
-      if (outstandingPayablePaise === 0) {
-        overallStatus = personalTrackedCostPaise > 0 ? OVERALL_PAYMENT_STATUSES.PAID : OVERALL_PAYMENT_STATUSES.NO_DUE;
-      } else if (messPaidPaise > 0 || roomPaidPaise > 0) {
-        overallStatus = OVERALL_PAYMENT_STATUSES.PARTIAL;
-      }
-
-      const rawOverview = {
-        memberId,
-        displayName: student?.displayName ?? null,
-        month,
-        periodType,
-        generatedAt: now().toISOString(),
-        mess: {
-          billPaise: messBillPaise,
-          paidPaise: messPaidPaise,
-          remainingPaise: messRemainingPaise,
-          overpaidPaise: messOverpaidPaise,
-          status: messStatus,
-          isClosed: isMessClosed,
-          projectedBillPaise,
-        },
-        room: {
-          chargeIssued,
-          issuedChargePaise: roomIssuedChargePaise,
-          paidPaise: roomPaidPaise,
-          remainingPaise: roomRemainingPaise,
-          overpaidPaise: roomOverpaidPaise,
-          status: roomStatus,
-          dueDate: roomDueDate,
-          roomNumber,
-          scheduledFeePaise,
-        },
-        expenses: {
-          spendingSharePaise,
-          merchantSpendingPaise,
-          owedToOthersPaise,
-          owedToMePaise,
-          debtsOwed,
-          receivables,
-        },
-        combined: {
-          outstandingPayablePaise,
-          receivablePaise,
-          personalTrackedCostPaise,
-          overallStatus,
-          unallocatedCreditPaise,
-          financialRelationshipSettled: outstandingPayablePaise === 0 && unallocatedCreditPaise === 0,
-        },
-        credits: {
-          unallocatedCreditPaise,
-          unresolvedItems: credits.map((credit) => ({
-            code: 'UNALLOCATED_CREDIT_PENDING',
-            creditId: credit.creditId,
-            amountPaise: credit.remainingAmountPaise,
-            sourceDepositTransactionId: credit.sourceDepositTransactionId,
-          })),
-        },
-      };
-
-      // Exact mathematical check before returning
-      reconcileMemberFinances(rawOverview);
-
-      return serializeMemberOverview(rawOverview);
+      const [isMessClosed, activeSettlement, messSummary, expenseList] = await Promise.all([
+        settlements.isMonthClosed(month),
+        settlements.getActiveSettlement(month),
+        paymentSummaries.getSummary(month),
+        expenses.listExpensesByMonth(month, { actorRole: ROLES.ADMIN, actorMemberId: memberId }),
+      ]);
+      return buildMemberOverview({ memberId, month, actorRole,
+        shared: { isMessClosed, activeSettlement, messSummary, expenseList } });
     },
 
     /**
@@ -269,10 +279,12 @@ export function createFinancialOverviewService({
           students ? students.listAll() : [],
           expenses.listExpensesByMonth(month, { actorRole }),
         ]);
-      const creditStudentIds = (await Promise.all(knownStudents.map(async (student) => ({
-        studentId: student.studentId,
-        credits: await creditReader.listOpenForMember(student.studentId),
-      })))).filter(({ credits }) => credits.length > 0).map(({ studentId }) => studentId);
+      const creditsByStudent = new Map(await Promise.all(knownStudents.map(async (student) => [
+        student.studentId,
+        await creditReader.listOpenForMember(student.studentId),
+      ])));
+      const creditStudentIds = [...creditsByStudent].filter(([, credits]) => credits.length > 0)
+        .map(([studentId]) => studentId);
       const memberIds = [...new Set([
         ...Object.keys(messSummary?.members ?? {}),
         ...Object.keys(activeSettlement?.snapshot?.members ?? {}),
@@ -283,8 +295,11 @@ export function createFinancialOverviewService({
         ]).filter(Boolean),
         ...creditStudentIds,
       ])];
-      const memberOverviews = await Promise.all(memberIds.map((memberId) =>
-        this.getMemberFinancialOverview({ memberId, month, actorRole })));
+      // Month-wide data is shared; only room, expense share, credits and name are per member.
+      const shared = { isMessClosed, activeSettlement, messSummary, expenseList: expenseRecords };
+      const memberOverviews = await Promise.all(memberIds.map((memberId) => buildMemberOverview({
+        memberId, month, shared, credits: creditsByStudent.get(memberId) ?? null,
+      })));
 
       // 1. Household Mess Numbers
       let messCostPaise = 0;

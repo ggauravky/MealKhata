@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/auth/ProtectedRoute.jsx';
 import { ErrorBoundary } from './components/common/ErrorBoundary.jsx';
@@ -21,7 +21,35 @@ const AdminStaysPage = lazy(() => import('./pages/AdminStaysPage.jsx').then((mod
 const AdminSettingsPage = lazy(() => import('./pages/AdminSettingsPage.jsx').then((module) => ({ default: module.AdminSettingsPage })));
 const AdminMembersPage = lazy(() => import('./pages/AdminMembersPage.jsx').then((module) => ({ default: module.AdminMembersPage })));
 
+/**
+ * Download every page's code while the browser is idle after the first render, so later
+ * navigation shows the page immediately instead of a "Loading page" spinner.
+ */
+const PAGE_MODULES = [
+  () => import('./pages/AdminPage.jsx'),
+  () => import('./pages/AdminRoomFeesPage.jsx'),
+  () => import('./pages/CalendarPage.jsx'),
+  () => import('./pages/PaymentsPage.jsx'),
+  () => import('./pages/ReportsPage.jsx'),
+  () => import('./pages/RoomFeesPage.jsx'),
+  () => import('./pages/ExpensesPage.jsx'),
+  () => import('./pages/AdminExpensesPage.jsx'),
+  () => import('./pages/MyStayPage.jsx'),
+  () => import('./pages/AdminStaysPage.jsx'),
+  () => import('./pages/AdminSettingsPage.jsx'),
+  () => import('./pages/AdminMembersPage.jsx'),
+];
+
+export function preloadPages() {
+  const run = () => PAGE_MODULES.forEach((load) => load().catch(() => {}));
+  if (typeof window === 'undefined') return;
+  if ('requestIdleCallback' in window) window.requestIdleCallback(run, { timeout: 4000 });
+  else window.setTimeout(run, 2000);
+}
+
 export default function App() {
+  useEffect(() => { preloadPages(); }, []);
+
   return (
     <Suspense fallback={<LoadingState label="Loading page" />}>
       <Routes>

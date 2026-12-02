@@ -28,7 +28,9 @@
     "db:restore": "npm run db:restore --workspace backend",
     "perf:check": "npm run perf:check --workspace backend",
     "release:check": "npm run release:check --workspace backend",
-    "release:smoke": "npm run release:smoke --workspace backend"
+    "release:smoke": "npm run release:smoke --workspace backend",
+    "perf:mongo": "npm --workspace backend run perf:mongo --",
+    "verify:mess": "npm --workspace backend run verify:mess --"
   },
   "engines": {
     "node": ">=24.19.0 <25"
