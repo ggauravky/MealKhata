@@ -90,10 +90,14 @@ const mealAllocationSchema = new mongoose.Schema(
       default: () => [],
       validate: {
         validator: function validatePlatesForDay(plates) {
-          const day = this.ownerDocument?.();
-          const maxPhysicalPlates = day?.schemaVersion === 3
-            ? resolvePhysicalPlateLimit(day.participantOrder?.length ?? 0)
-            : 3;
+          // On document saves the day's roster sets the limit. Update validators run on a
+          // Query with no owner document; the service has already validated the allocation
+          // against the day's participants, so only the absolute ceiling applies here.
+          const day = typeof this?.ownerDocument === 'function' ? this.ownerDocument() : null;
+          const participantCount = day?.participantOrder?.length;
+          const maxPhysicalPlates = Number.isSafeInteger(participantCount)
+            ? resolvePhysicalPlateLimit(participantCount)
+            : resolvePhysicalPlateLimit(100);
           return validateAllocationPlates(plates, { maxPhysicalPlates });
         },
         message: 'allocation violates physical-plate or six-share-unit rules',

@@ -101,6 +101,23 @@ test('fresh install: owner sets up students, staff, meals, rooms, money and repo
   assert.ok(memberMorning.every(Number.isInteger));
   assert.equal(memberMorning.reduce((sum, value) => sum + value, 0), 15000);
 
+  // 4b. Shared plates: Asha and Ravi share one plate, Meera has her own. Hand total: 2 plates = ₹100,
+  //     split 2500 / 2500 / 5000. The dashboard must show the same figures before and after a reload.
+  await api(page, 'put', `/api/meals/${today}/morning/allocation`, { mode: 'custom', plates: [
+    { shares: { [id.Asha]: 3, [id.Ravi]: 3 } }, { shares: { [id.Meera]: 6 } }] }, 200);
+  const sharedDay = (await (await page.request.get(`/api/meals/${today}`)).json()).data;
+  assert.equal(sharedDay.dailyCostSummary.room.morningAmountPaise, 10000);
+  assert.equal(sharedDay.dailyCostSummary.members[id.Asha].morningAmountPaise, 2500);
+  assert.equal(sharedDay.dailyCostSummary.members[id.Meera].morningAmountPaise, 5000);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const dash = (await (await page.request.get('/api/dashboard')).json()).data;
+    assert.equal(dash.householdToday.morningPlates, 2);
+    assert.equal(dash.householdToday.members.find((m) => m.memberId === id.Ravi).morningCostPaise, 2500);
+    await page.goto('/');
+    await expect(page.getByText('Asha Verma').first()).toBeVisible();
+    await page.reload();
+  }
+
   // 5. Room, Stay with a deposit, fee plan, monthly charge and room payment.
   const room = await api(page, 'post', '/api/room-fees/rooms', { roomNumber: '101', roomLabel: 'Ground floor', capacity: 2 }, 201);
   const stay = await api(page, 'post', '/api/stays', {
@@ -118,13 +135,14 @@ test('fresh install: owner sets up students, staff, meals, rooms, money and repo
 
   // 6. Mess payment (with duplicate-reference protection) and a shared expense.
   await api(page, 'put', '/api/payment-settings', { receiverName: 'Hostel Mess', upiId: 'hostelmess@upi', receiverMobile: null }, 200);
+  // Asha shares her morning plate (step 4b), so her mess bill is exactly ₹25.
   const prepared = await api(page, 'post', '/api/payments/prepare', { memberId: id.Asha, month }, 200);
-  assert.equal(prepared.amountPaise, 5000);
+  assert.equal(prepared.amountPaise, 2500);
   await api(page, 'post', '/api/payments', {
-    memberId: id.Asha, month, amountPaise: 5000, upiReference: 'E2E-MESS-1', idempotencyKey: randomUUID(),
+    memberId: id.Asha, month, amountPaise: 2500, upiReference: 'E2E-MESS-1', idempotencyKey: randomUUID(),
   }, 201);
   const duplicate = await page.request.post('/api/payments', { data: {
-    memberId: id.Asha, month, amountPaise: 5000, upiReference: 'E2E-MESS-1', idempotencyKey: randomUUID(),
+    memberId: id.Asha, month, amountPaise: 2500, upiReference: 'E2E-MESS-1', idempotencyKey: randomUUID(),
   }, headers: { Origin: new URL(page.url()).origin } });
   assert.equal(duplicate.status(), 409);
   const expense = await api(page, 'post', '/api/expenses', {

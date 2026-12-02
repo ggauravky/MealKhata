@@ -32,6 +32,14 @@ export function createStudentResolver({ repository = studentRepository } = {}) {
       return students.filter((student) => isEligibleOn(student, date));
     },
 
+    /** Same rule as listEligibleOn for many dates, with a single database read. */
+    async listEligibleOnDates(dates) {
+      dates.forEach(assertLogicalDate);
+      if (dates.length === 0) return new Map();
+      const students = await repository.list({ status: STUDENT_STATUSES.ACTIVE });
+      return new Map(dates.map((date) => [date, students.filter((student) => isEligibleOn(student, date))]));
+    },
+
     async assertKnown(studentId) {
       const student = await repository.findById(studentId);
       if (!student) throw new HttpError(404, 'Student was not found.');

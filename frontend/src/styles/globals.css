@@ -496,3 +496,14 @@ dialog::backdrop {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Page entrance: a short opacity fade only (no transform, so fixed elements stay fixed).
+   The reduced-motion rule above shortens it to effectively nothing. */
+@keyframes page-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.page-enter {
+  animation: page-enter 140ms ease-out both;
+}

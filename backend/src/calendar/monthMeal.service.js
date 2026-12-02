@@ -83,13 +83,20 @@ export function createMonthMealService({
         );
         const byDate = new Map(documents.map((document) => [document.date, document]));
 
-        const days = await Promise.all(listDatesInMonth(month).map(async (date) => {
+        const dates = listDatesInMonth(month);
+        const unsavedDates = dates.filter((date) => !byDate.has(date));
+        // Days without a saved record use that date's eligible roster; load it in one read.
+        const eligibleByDate = typeof students.listEligibleOnDates === 'function'
+          ? await students.listEligibleOnDates(unsavedDates)
+          : new Map(await Promise.all(unsavedDates.map(async (date) => [date, await students.listEligibleOn(date)])));
+
+        const days = dates.map((date) => {
           const document = byDate.get(date);
-          const participants = !document
-            ? (await students.listEligibleOn(date)).map(({ studentId }) => studentId)
-            : undefined;
+          const participants = document
+            ? undefined
+            : (eligibleByDate.get(date) ?? []).map(({ studentId }) => studentId);
           return serializeMonthDay(document, date, { timezone, participants });
-        }));
+        });
 
         return {
           month,

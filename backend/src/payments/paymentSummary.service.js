@@ -23,12 +23,33 @@ export function derivePaymentAmounts({ billAmountPaise, paidAmountPaise, periodT
   return { remainingAmountPaise, overpaidAmountPaise, status };
 }
 
+/**
+ * Household totals are the sum of each student's own position. Netting the household bill
+ * against all payments would let one student's overpayment hide another student's debt.
+ */
+export function householdAmounts({ billAmountPaise, paidAmountPaise, periodType, ratesConfigured, members }) {
+  const base = derivePaymentAmounts({ billAmountPaise, paidAmountPaise, periodType, ratesConfigured });
+  if (base.status === 'not_due_yet' || base.status === 'rates_missing') return base;
+  const remainingAmountPaise = members.reduce((sum, member) => sum + (member.remainingAmountPaise ?? 0), 0);
+  const overpaidAmountPaise = members.reduce((sum, member) => sum + (member.overpaidAmountPaise ?? 0), 0);
+  let status = 'paid';
+  if (billAmountPaise === 0 && paidAmountPaise === 0) status = 'no_due';
+  else if (remainingAmountPaise > 0 && paidAmountPaise === 0) status = 'pending';
+  else if (remainingAmountPaise > 0) status = 'partial';
+  else if (overpaidAmountPaise > 0) status = 'overpaid';
+  return { remainingAmountPaise, overpaidAmountPaise, status };
+}
+
 export function createPaymentSummaryService({ reports = reportService, repository = paymentRepository, students = null } = {}) {
   return Object.freeze({
-    async getSummary(month) {
+    /**
+     * `report` may be passed by a caller that already built this month's report in the
+     * same request, so it is not recomputed. Nothing is cached between requests.
+     */
+    async getSummary(month, { report: providedReport = null } = {}) {
       try {
         const [report, payments] = await Promise.all([
-          reports.getMonthlyReport(month),
+          providedReport && providedReport.month === month ? providedReport : reports.getMonthlyReport(month),
           repository.findSummaryByMonth(month),
         ]);
         const memberIds = new Set([
@@ -104,11 +125,12 @@ export function createPaymentSummaryService({ reports = reportService, repositor
           room: {
             billAmountPaise: roomBillAmountPaise,
             paidAmountPaise: roomPaidAmountPaise,
-            ...derivePaymentAmounts({
+            ...householdAmounts({
               billAmountPaise: roomBillAmountPaise,
               paidAmountPaise: roomPaidAmountPaise,
               periodType: report.periodType,
               ratesConfigured,
+              members: Object.values(members),
             }),
             projectedBillAmountPaise: report.projection.room.amountPaise,
           },

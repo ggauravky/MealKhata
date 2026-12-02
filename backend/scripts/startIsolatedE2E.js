@@ -117,7 +117,7 @@ async function shutdown(exitCode = 0) {
 
 async function main() {
   const [frontendPort, backendPort] = await Promise.all([
-    findAvailablePort(5173),
+    findAvailablePort(Number(process.env.E2E_FRONTEND_PORT || 5173)),
     findAvailablePort(5100),
   ]);
   frontendOrigin = `http://127.0.0.1:${frontendPort}`;

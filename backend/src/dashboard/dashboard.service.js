@@ -65,13 +65,18 @@ export function createDashboardService({
         paymentSummaryResult,
         settlementStatusResult,
         reminderSettingsResult,
-      ] = await Promise.allSettled([
-        mealService.getDay(today),
-        reportService.getMonthlyReport(currentMonth),
-        paymentSummaryService.getSummary(currentMonth),
-        settlementService.getSettlementStatus(previousMonth),
-        reminderSettingsService.getSettings(),
-      ]);
+      ] = await (async () => {
+        // The current month's report is built once and shared with the payment summary.
+        const reportPromise = reportService.getMonthlyReport(currentMonth);
+        return Promise.allSettled([
+          mealService.getDay(today),
+          reportPromise,
+          reportPromise.then((report) => paymentSummaryService.getSummary(currentMonth, { report }),
+            () => paymentSummaryService.getSummary(currentMonth)),
+          settlementService.getSettlementStatus(previousMonth),
+          reminderSettingsService.getSettings(),
+        ]);
+      })();
 
       const errors = {};
 
@@ -103,52 +108,42 @@ export function createDashboardService({
       ])];
       const historical = todayDay?.calculationVersion?.startsWith('legacy-');
 
-      const morningAllocation = historical ? todayDay.allocations.morning : getEffectiveMealAllocation({
-        statuses: morningMeals,
-        customAllocation: todayDay?.allocations?.morning,
-        participants: participantIds,
-      });
-
-      const nightAllocation = historical ? todayDay.allocations.night : getEffectiveMealAllocation({
-        statuses: nightMeals,
-        customAllocation: todayDay?.allocations?.night,
-        participants: participantIds,
-      });
-
-      const morningUnits = historical ? morningAllocation.shareUnits : calculateMemberShareUnits(morningAllocation, { participants: participantIds });
-      const nightUnits = historical ? nightAllocation.shareUnits : calculateMemberShareUnits(nightAllocation, { participants: participantIds });
-
-      const morningPrice = resolveMealPricePaise({
-        day: todayDay,
-        mealType: 'morning',
-        fallbackPricePaise: MEAL_PRICES.morning,
-      });
-      const nightPrice = resolveMealPricePaise({
-        day: todayDay,
-        mealType: 'night',
-        fallbackPricePaise: MEAL_PRICES.night,
-      });
-
-      const morningCost = historical ? morningAllocation.cost : splitMealCost({
-        date: today,
-        mealType: 'morning',
-        effectiveAllocation: morningAllocation,
-        pricePaise: morningPrice,
-        participants: participantIds,
-      });
-
-      const nightCost = historical ? nightAllocation.cost : splitMealCost({
-        date: today,
-        mealType: 'night',
-        effectiveAllocation: nightAllocation,
-        pricePaise: nightPrice,
-        participants: participantIds,
-      });
+      // Today's plates, share units and costs come from the serialized meal day, which the
+      // meal service already calculated with splitMealCost. They are only recomputed when
+      // no serialized cost is available, so the dashboard can never disagree with the day.
+      const resolveMeal = (mealType, statuses) => {
+        const served = todayDay?.allocations?.[mealType];
+        if (historical || (served?.cost && served.shareUnits && Array.isArray(served.plates))) {
+          return { allocation: served, units: served.shareUnits, cost: served.cost };
+        }
+        const allocation = getEffectiveMealAllocation({
+          statuses,
+          customAllocation: served,
+          participants: participantIds,
+        });
+        const pricePaise = resolveMealPricePaise({ day: todayDay, mealType, fallbackPricePaise: MEAL_PRICES[mealType] });
+        return {
+          allocation,
+          units: calculateMemberShareUnits(allocation, { participants: participantIds }),
+          cost: splitMealCost({ date: today, mealType, effectiveAllocation: allocation, pricePaise,
+            participants: participantIds }),
+        };
+      };
+      const morningMeal = resolveMeal('morning', morningMeals);
+      const nightMeal = resolveMeal('night', nightMeals);
+      const morningAllocation = morningMeal.allocation;
+      const nightAllocation = nightMeal.allocation;
+      const morningUnits = morningMeal.units;
+      const nightUnits = nightMeal.units;
+      const morningCost = morningMeal.cost;
+      const nightCost = nightMeal.cost;
+      const morningPrice = morningCost.pricePaise;
+      const nightPrice = nightCost.pricePaise;
 
       const morningEating = Object.values(morningMeals).filter((status) => status === 'taking').length;
       const nightEating = Object.values(nightMeals).filter((status) => status === 'taking').length;
-      const morningPlates = historical ? morningCost.physicalPlates : morningAllocation.plates.length;
-      const nightPlates = historical ? nightCost.physicalPlates : nightAllocation.plates.length;
+      const morningPlates = morningCost.physicalPlates ?? morningAllocation.plates.length;
+      const nightPlates = nightCost.physicalPlates ?? nightAllocation.plates.length;
       const totalPlatesToday = morningPlates + nightPlates;
 
       const memberPlates = participantIds.map((memberId) => {
