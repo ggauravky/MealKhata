@@ -53,21 +53,19 @@ export async function ensureRequiredIndexes() {
 
 /** Returns the collections whose declared indexes are missing in the database. */
 export async function findMissingIndexes(db = mongoose.connection.db) {
-  const missing = [];
-  for (const { collection, indexes } of declaredIndexes()) {
+  // Collections are inspected concurrently: one round trip of latency instead of one per collection.
+  const results = await Promise.all(declaredIndexes().map(async ({ collection, indexes }) => {
     let actual = [];
     try {
       actual = await db.collection(collection).indexes();
     } catch (error) {
       if (error?.codeName !== 'NamespaceNotFound' && error?.code !== 26) throw error;
     }
-    for (const [key, options] of indexes) {
-      if (!actual.some((index) => matchesIndex(index, key, options))) {
-        missing.push(`${collection}:${Object.keys(key).join(',')}`);
-      }
-    }
-  }
-  return missing;
+    return indexes
+      .filter(([key, options]) => !actual.some((index) => matchesIndex(index, key, options)))
+      .map(([key]) => `${collection}:${Object.keys(key).join(',')}`);
+  }));
+  return results.flat();
 }
 
 export function readInitializationState(db = mongoose.connection.db) {

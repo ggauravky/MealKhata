@@ -37,6 +37,7 @@ export function DashboardPage() {
   const dashboard = useDashboard();
   const studentRoster = useOperationalStudents({ includeArchived: true, enabled: auth.authenticated && auth.role !== 'viewer' });
   const [pendingRows, setPendingRows] = useState({});
+  const [sharingReset, setSharingReset] = useState(null);
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
 
@@ -71,7 +72,8 @@ export function DashboardPage() {
       }
 
       if (response.allocationReset) {
-        setSaveMessage('Your meal choice was updated. The previous shared-plate plan was reset because participants changed.');
+        setSharingReset({ date: data.today, mealType });
+        setSaveMessage('Meal change saved.');
       } else {
         const mealLabel = mealType === 'morning' ? 'Morning' : 'Night';
         const statusLabel = status === 'taking' ? 'Taking' : 'Skip';
@@ -158,6 +160,19 @@ export function DashboardPage() {
           {saveError && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
               {saveError}
+            </div>
+          )}
+
+          {sharingReset && sharingReset.date === data.today && isAdminOrSuper && (
+            <div role="alert" className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+              <span>
+                <strong>{sharingReset.mealType === 'morning' ? 'Morning' : 'Night'} plate sharing was reset.</strong>{' '}
+                Changing who eats cancels the shared-plate plan, so everyone now has their own plate.
+              </span>
+              <span className="flex shrink-0 gap-2">
+                <Button asChild size="sm"><Link to={`/admin?date=${sharingReset.date}`}>Set plate sharing</Link></Button>
+                <Button size="sm" variant="outline" onClick={() => setSharingReset(null)}>Dismiss</Button>
+              </span>
             </div>
           )}
 

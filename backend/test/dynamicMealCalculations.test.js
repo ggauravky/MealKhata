@@ -185,14 +185,17 @@ test('financial mutation locks the fourth student and prior allocation participa
   assert.ok(locked[0].includes(ids[3]));
 });
 
-test('financial guard includes a concurrently created saved roster inside the transaction', async () => {
+test('financial guard covers the full saved roster read inside the transaction', async () => {
+  // The day is read only inside the transaction (one consistent snapshot); a day created
+  // concurrently makes our insert fail on the unique date and the transaction is retried.
+  // The guard must cover every student on the saved day, not just today's eligible roster.
   const inner = new InMemoryMealRepository();
   await inner.create(createDefaultMealDay('2026-11-03', ids));
-  let firstRead = true;
+  let reads = 0;
   let guarded = [];
   const repository = new Proxy(inner, { get(target, key) {
     if (key === 'findByDate') return async (...args) => {
-      if (firstRead) { firstRead = false; return null; }
+      reads += 1;
       return target.findByDate(...args);
     };
     if (key === 'executeFinancialMutation') return async ({ memberIds }, work) => work({
@@ -203,7 +206,8 @@ test('financial guard includes a concurrently created saved roster inside the tr
   const students = { listEligibleOn: async () => ids.slice(0, 3).map((studentId) => ({ studentId })) };
   const service = createMealService({ repository, students });
   await service.setPriceOverride({ date: '2026-11-03', mealType: 'morning', pricePaise: 5151, actorRole: 'superadmin' });
-  assert.ok(guarded.includes(ids[3]));
+  assert.ok(guarded.includes(ids[3]), 'a student only on the saved day must be guarded');
+  assert.equal(reads, 1, 'the day is read once per attempt');
 });
 
 test('individual preset creates one full plate for each selected eligible student', () => {

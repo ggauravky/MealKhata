@@ -222,7 +222,8 @@ export function PlateSharingDialog({
             </Badge>
           </div>
           <DialogDescription className="text-xs text-slate-500 dark:text-slate-400">
-            Configure physical plate count and member portions for {date}.
+            Configure physical plate count and member portions for {date}. Saving marks every student
+            on a plate as Taking and everyone else as Skip for this meal.
           </DialogDescription>
         </DialogHeader>
 

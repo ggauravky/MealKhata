@@ -26,9 +26,9 @@ export function LoginPage() {
   // Before the one-time owner setup there is no account to sign in with; say so plainly.
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/ready', { signal: controller.signal, cache: 'no-store' })
+    fetch('/api/setup-status', { signal: controller.signal, cache: 'no-store' })
       .then((response) => response.json().catch(() => null))
-      .then((body) => setSetupPending(body?.checks?.database === true && body.checks.initialized === false))
+      .then((body) => setSetupPending(body?.success === true && body.initialized === false))
       .catch(() => {});
     return () => controller.abort();
   }, []);

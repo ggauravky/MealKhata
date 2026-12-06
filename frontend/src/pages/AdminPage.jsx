@@ -39,6 +39,9 @@ export function AdminPage() {
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
   const [sharingMealType, setSharingMealType] = useState(null);
+  // A plate plan reset by a status change stays visible until the admin re-sets sharing or
+  // dismisses it; later "saved" messages must not hide it (quick taps used to overwrite it).
+  const [sharingReset, setSharingReset] = useState(null);
   const [pricingMealType, setPricingMealType] = useState(null);
 
   const mealDay = useMealDay(requestedDate);
@@ -88,9 +91,8 @@ export function AdminPage() {
       mealDay.applyServerData(response.data);
 
       if (response.allocationReset) {
-        setSaveMessage(
-          'Your meal choice was updated. The previous shared-plate plan was reset because the participants changed.',
-        );
+        setSharingReset({ date: displayedDate, mealType });
+        setSaveMessage('Meal change saved.');
       } else {
         setSaveMessage(
           response.changed ? 'Meal change saved.' : 'Meal schedule is already up to date.',
@@ -225,6 +227,25 @@ export function AdminPage() {
           {saveError && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
               {saveError}
+            </div>
+          )}
+
+          {sharingReset && sharingReset.date === displayedDate && (
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <span>
+                <strong>{sharingReset.mealType === 'morning' ? 'Morning' : 'Night'} plate sharing was reset.</strong>{' '}
+                Changing who eats cancels the shared-plate plan, so everyone now has their own plate.
+                Set sharing again if plates are shared.
+              </span>
+              <span className="flex shrink-0 gap-2">
+                <Button size="sm" onClick={() => { setSharingMealType(sharingReset.mealType); setSharingReset(null); }}>
+                  Set plate sharing
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setSharingReset(null)}>Dismiss</Button>
+              </span>
             </div>
           )}
 

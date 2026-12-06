@@ -4,7 +4,9 @@ import { checkDatabaseReadiness } from './db.js';
 import { configuredDatabaseName, env } from './env.js';
 import { findMissingIndexes, readInitializationState } from './initialization.js';
 
-const POSITIVE_CACHE_MS = 15_000;
+// Setup can never be undone while the server runs, so a confirmed result is reused for
+// ten minutes (it still re-checks after a reconnect to a different database).
+const POSITIVE_CACHE_MS = 10 * 60_000;
 
 /**
  * Real service readiness: connectivity, the expected database, completed initialization,

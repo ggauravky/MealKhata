@@ -73,17 +73,19 @@ export function createMealService({
     });
   };
 
+  // Every database call here runs sequentially inside one transaction, so each avoided read
+  // saves a full round trip to MongoDB on every meal save.
   const runFinancialMutation = async (date, actorRole, work, proposedIds = []) => {
-    const previous = assertCurrentMealSchema(await repository.findByDate(date));
-    const memberIds = normalizeParticipantIds([
-      ...(previous ? extractMealParticipantIds(previous) : await listEligibleStudentIds(date)),
-      ...proposedIds,
-    ]);
+    const memberIds = normalizeParticipantIds(proposedIds);
     if (typeof repository.executeFinancialMutation === 'function') {
       return repository.executeFinancialMutation({ date, memberIds, actorRole }, async ({ session, guard }) => work({
         session,
-        guard: async () => {
-          const current = assertCurrentMealSchema(await repository.findByDate(date, { session }));
+        // Callers that already read the day inside this transaction pass it as { current }
+        // (same snapshot), so it is not read a second time.
+        guard: async (known = {}) => {
+          const current = assertCurrentMealSchema(Object.hasOwn(known, 'current')
+            ? known.current
+            : await repository.findByDate(date, { session }));
           const currentIds = current
             ? extractMealParticipantIds(current)
             : await listEligibleStudentIds(date);
@@ -124,13 +126,16 @@ export function createMealService({
       actorMemberId = null,
       changedAt = new Date(),
     }) {
-      if (settlements && (await settlements.isMonthClosed(date.slice(0, 7)))) {
+      // Independent checks run together rather than one after the other.
+      const [monthClosed, checkout] = await Promise.allSettled([
+        settlements ? settlements.isMonthClosed(date.slice(0, 7)) : false,
+        status === 'taking' && stays ? assertMemberNotCheckedOut(memberId, date, stays) : null,
+      ]);
+      if (monthClosed.status === 'rejected') throw monthClosed.reason;
+      if (monthClosed.value) {
         throw new HttpError(409, 'This month is closed. Reopen the month before changing meals.');
       }
-
-      if (status === 'taking' && stays) {
-        await assertMemberNotCheckedOut(memberId, date, stays);
-      }
+      if (checkout.status === 'rejected') throw checkout.reason;
 
       const path = getMealPath(mealType, memberId);
 
@@ -179,7 +184,7 @@ export function createMealService({
             newDocument.changes.push(statusChange);
 
             try {
-              await guard();
+              await guard({ current: currentDocument });
               const created = await repository.create(newDocument, { session });
               return {
                 changed: true,
@@ -207,7 +212,7 @@ export function createMealService({
               reason: `Reset because ${memberId} changed status to ${status}`,
             };
 
-            await guard();
+            await guard({ current: currentDocument });
             const updated = await repository.updateMealStatusWithAllocationReset({
               date,
               path,
@@ -227,7 +232,7 @@ export function createMealService({
               };
             }
           } else {
-            await guard();
+            await guard({ current: currentDocument });
             const updated = await repository.updateIfCurrent({
               date,
               path,
@@ -333,7 +338,7 @@ export function createMealService({
             newDocument.allocationChanges = [allocationChange];
 
             try {
-              await guard();
+              await guard({ current: currentDocument });
               const created = await repository.create(newDocument, { session });
               return {
                 changed: true,
@@ -348,7 +353,7 @@ export function createMealService({
             }
           }
 
-          await guard();
+          await guard({ current: currentDocument });
           const updated = await repository.updateAllocationIfCurrent({
             date,
             mealType,
@@ -415,7 +420,7 @@ export function createMealService({
             reason: 'Reset to individual plates',
           };
 
-          await guard();
+          await guard({ current: currentDocument });
           const updated = await repository.clearAllocationIfCurrent({
             date,
             mealType,
@@ -521,7 +526,7 @@ export function createMealService({
             newDocument.priceChanges.push(priceChange);
 
             try {
-              await guard();
+              await guard({ current: currentDocument });
               const created = await repository.create(newDocument, { session });
               return {
                 changed: true,
@@ -536,7 +541,7 @@ export function createMealService({
             }
           }
 
-          await guard();
+          await guard({ current: currentDocument });
           const updated = await repository.updatePriceOverrideIfCurrent({
             date,
             mealType,
@@ -610,7 +615,7 @@ export function createMealService({
             reason: 'Reset to standard price',
           };
 
-          await guard();
+          await guard({ current: currentDocument });
           const updated = await repository.clearPriceOverrideIfCurrent({
             date,
             mealType,

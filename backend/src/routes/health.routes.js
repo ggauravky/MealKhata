@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { isDraining } from '../config/lifecycle.js';
-import { checkReadiness } from '../config/readiness.js';
+import { checkReadiness, initializationState } from '../config/readiness.js';
 import { APP_VERSION } from '../config/version.js';
 
 export function createHealthRouter({ readiness = checkReadiness,
-  drainingCheck = isDraining, version = APP_VERSION } = {}) {
+  drainingCheck = isDraining, version = APP_VERSION, setupState = initializationState } = {}) {
   const router = Router();
 
   router.get('/health', (req, res) => {
@@ -15,6 +15,14 @@ export function createHealthRouter({ readiness = checkReadiness,
       version,
       uptimeSeconds: Math.floor(process.uptime()),
     });
+  });
+
+  // Lightweight public flag for the login page: has the one-time setup run? Uses the
+  // cached initialization state instead of the full readiness probe.
+  router.get('/setup-status', async (_req, res) => {
+    let initialized = false;
+    try { initialized = await setupState.isInitialized(); } catch { /* reported as not set up */ }
+    res.json({ success: true, initialized });
   });
 
   router.get('/ready', async (req, res) => {
