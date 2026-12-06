@@ -93,6 +93,43 @@ describe('mess charges match hand-calculated amounts', { concurrency: 1 }, () =>
     assert.equal(sumMembers(members, 'totalAmountPaise'), 17000);
   });
 
+  test('changing attendance keeps the shared plate count instead of resetting it', async () => {
+    const date = '2026-11-06';
+    // Two plates shared equally by all three: ₹100, i.e. 3333/3333/3334 paise.
+    await mealService.setAllocation({ date, mealType: 'morning', actorRole: 'superadmin', allocation: {
+      mode: 'custom', plates: [{ shares: { [ids.a]: 2, [ids.b]: 2, [ids.c]: 2 } }, { shares: { [ids.a]: 2, [ids.b]: 2, [ids.c]: 2 } }] } });
+    // Meera stops eating: still 2 physical plates (₹100), now one each for Asha and Ravi.
+    const left = await set(date, 'morning', ids.c, 'skip');
+    assert.deepEqual(left.allocationAdjusted, { mealType: 'morning', previousPhysicalPlates: 2, physicalPlates: 2 });
+    let day = await mealService.getDay(date);
+    assert.equal(day.allocations.morning.cost.physicalPlates, 2);
+    assert.equal(day.dailyCostSummary.room.morningAmountPaise, 10000);
+    assert.equal(day.dailyCostSummary.members[ids.a].morningAmountPaise, 5000);
+    assert.equal(day.dailyCostSummary.members[ids.c].morningAmountPaise, 0);
+    // Meera rejoins: the 2 plates are shared by three again, never 3 separate plates.
+    await set(date, 'morning', ids.c, 'taking');
+    day = await mealService.getDay(date);
+    assert.equal(day.allocations.morning.cost.physicalPlates, 2);
+    assert.equal(day.dailyCostSummary.room.morningAmountPaise, 10000);
+    assert.deepEqual([ids.a, ids.b, ids.c].map((id) => day.dailyCostSummary.members[id].morningAmountPaise).sort(),
+      [3333, 3333, 3334]);
+    const history = (await mongoose.connection.db.collection('meal_days').findOne({ date })).allocationChanges;
+    assert.equal(history.filter((change) => change.changeType === 'adjust_on_status_change').length, 2);
+  });
+
+  test('when everyone on a shared plate stops eating, no plate is charged', async () => {
+    const date = '2026-11-07';
+    await mealService.setAllocation({ date, mealType: 'night', actorRole: 'superadmin', allocation: {
+      mode: 'custom', plates: [{ shares: { [ids.b]: 3, [ids.c]: 3 } }] } });
+    await set(date, 'night', ids.b, 'skip');
+    let day = await mealService.getDay(date);
+    assert.equal(day.dailyCostSummary.room.nightAmountPaise, 7000);
+    assert.equal(day.dailyCostSummary.members[ids.c].nightAmountPaise, 7000);
+    await set(date, 'night', ids.c, 'skip');
+    day = await mealService.getDay(date);
+    assert.equal(day.dailyCostSummary.room.nightAmountPaise, 0);
+  });
+
   test('a day-specific price override replaces the default price', async () => {
     const date = '2026-11-04';
     for (const id of [ids.a, ids.b, ids.c]) await set(date, 'night', id, 'taking');
@@ -131,8 +168,9 @@ describe('mess charges match hand-calculated amounts', { concurrency: 1 }, () =>
   });
 
   test('November reconciles: students = plates × price = household bill = sum of days', async () => {
-    // Hand total for Nov: 2 Nov 29000 + 3 Nov 17000 + 4 Nov 18000 + 5 Nov 5000 + 30 Nov 7000.
-    const expected = 29000 + 17000 + 18000 + 5000 + 7000;
+    // Hand total for Nov: 2 Nov 29000 + 3 Nov 17000 + 4 Nov 18000 + 5 Nov 5000 + 6 Nov 10000
+    // (2 shared plates) + 7 Nov 0 + 30 Nov 7000.
+    const expected = 29000 + 17000 + 18000 + 5000 + 10000 + 0 + 7000;
     const month = await monthMealService.getMonth(MONTH);
     const sumOfDays = month.days.reduce((total, day) => total + day.dailyCostSummary.room.totalAmountPaise, 0);
     const report = await reportService.getMonthlyReport(MONTH);
@@ -146,7 +184,7 @@ describe('mess charges match hand-calculated amounts', { concurrency: 1 }, () =>
     assert.equal(overview.trackedCosts.messCostPaise, expected);
     // Physical plates × price, counted by hand: 3M+2N (2 Nov), 2M+1N (3 Nov), 3N@₹60 (4 Nov),
     // 1M (5 Nov), 1N (30 Nov).
-    assert.equal(report.toDate.room.morningPhysicalPlates, 3 + 2 + 1);
+    assert.equal(report.toDate.room.morningPhysicalPlates, 3 + 2 + 1 + 2);
     assert.equal(report.toDate.room.nightPhysicalPlates, 2 + 1 + 3 + 1);
   });
 

@@ -147,6 +147,7 @@ export class InMemoryMealRepository {
     change,
     statusChange,
     allocationResetChange,
+    nextAllocation = null,
   }) {
     if (this.failWrites) {
       throw new Error('simulated database outage');
@@ -163,10 +164,9 @@ export class InMemoryMealRepository {
 
     setPathValue(document, path, nextStatus);
 
-    if (document.allocations) {
-      const type = mealType || path.split('.')[1];
-      document.allocations[type] = null;
-    }
+    // Mirrors meal.repository: store the adjusted plan, or null when nobody is left eating.
+    const type = mealType || path.split('.')[1];
+    document.allocations = { ...(document.allocations ?? {}), [type]: nextAllocation ? structuredClone(nextAllocation) : null };
 
     if (!document.changes) {
       document.changes = [];

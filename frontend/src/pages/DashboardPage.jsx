@@ -71,7 +71,16 @@ export function DashboardPage() {
         dashboard.scheduleRefresh();
       }
 
-      if (response.allocationReset) {
+      if (response.allocationAdjusted) {
+        const { physicalPlates, previousPhysicalPlates } = response.allocationAdjusted;
+        const mealLabel = mealType === 'morning' ? 'Morning' : 'Night';
+        setSaveMessage(physicalPlates === 0
+          ? `${mealLabel}: nobody is eating now, so no plates are charged.`
+          : `${mealLabel}: plate sharing kept — ${physicalPlates} plate${physicalPlates === 1 ? '' : 's'} now shared equally.`);
+        // Only a forced drop in plates needs attention (more plates than people left).
+        setSharingReset(physicalPlates > 0 && physicalPlates < previousPhysicalPlates
+          ? { date: data.today, mealType, reduced: true, physicalPlates, previousPhysicalPlates } : null);
+      } else if (response.allocationReset) {
         setSharingReset({ date: data.today, mealType });
         setSaveMessage('Meal change saved.');
       } else {
@@ -166,8 +175,10 @@ export function DashboardPage() {
           {sharingReset && sharingReset.date === data.today && isAdminOrSuper && (
             <div role="alert" className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
               <span>
-                <strong>{sharingReset.mealType === 'morning' ? 'Morning' : 'Night'} plate sharing was reset.</strong>{' '}
-                Changing who eats cancels the shared-plate plan, so everyone now has their own plate.
+                <strong>{sharingReset.mealType === 'morning' ? 'Morning' : 'Night'} plate sharing changed.</strong>{' '}
+                {sharingReset.reduced
+                  ? `Fewer people are eating than before, so ${sharingReset.previousPhysicalPlates} plates became ${sharingReset.physicalPlates} (one plate per person at most).`
+                  : 'Everyone now has their own plate.'}
               </span>
               <span className="flex shrink-0 gap-2">
                 <Button asChild size="sm"><Link to={`/admin?date=${sharingReset.date}`}>Set plate sharing</Link></Button>

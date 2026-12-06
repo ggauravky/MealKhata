@@ -9,6 +9,7 @@ import { serializeHistory, serializeMealDay } from './meal.serializer.js';
 import {
   calculateMemberShareUnits,
   deriveParticipationStatuses,
+  rebalanceCustomAllocation,
   validatePlateAllocation,
 } from './plateAllocation.service.js';
 import { stayRepository } from '../stays/stay.repository.js';
@@ -201,15 +202,22 @@ export function createMealService({
           }
 
           if (hasCustomAllocation) {
+            // Keep the shared-plate plan: same number of physical plates, re-shared equally
+            // among everyone still eating (never silently fall back to one plate each).
+            const participants = await participantsForDay(currentDocument, date);
+            const rebalanced = rebalanceCustomAllocation({
+              allocation: currentAllocation, participants, memberId, toStatus: status,
+            });
             const allocationResetChange = {
               changedAt,
               actorRole,
               actorMemberId: actorMemberId ?? null,
               mealType,
-              changeType: 'reset_on_status_change',
+              changeType: 'adjust_on_status_change',
               from: currentAllocation,
-              to: null,
-              reason: `Reset because ${memberId} changed status to ${status}`,
+              to: rebalanced.allocation,
+              reason: `${memberId} changed to ${status}: ${rebalanced.previousPhysicalPlates} plate(s) kept as `
+                + `${rebalanced.physicalPlates}, shared equally`,
             };
 
             await guard({ current: currentDocument });
@@ -222,12 +230,18 @@ export function createMealService({
               revision: currentDocument.revision,
               statusChange,
               allocationResetChange,
+              nextAllocation: rebalanced.allocation,
             }, { session });
 
             if (updated) {
               return {
                 changed: true,
-                allocationReset: true,
+                allocationReset: false,
+                allocationAdjusted: {
+                  mealType,
+                  previousPhysicalPlates: rebalanced.previousPhysicalPlates,
+                  physicalPlates: rebalanced.physicalPlates,
+                },
                 data: await serializeDay(updated, date),
               };
             }

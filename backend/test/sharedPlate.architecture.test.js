@@ -416,7 +416,7 @@ describe('Shared Plate Integration & API', () => {
     testApp = createApp({ authenticate: testAuthenticate, gate: openInitializationGate, meals, billing });
   });
 
-  test('Requirement 140: Member status change automatically resets custom allocation', async () => {
+  test('Requirement 140: a member status change keeps the shared plate plan and re-shares it', async () => {
     const adminCookie = await cookieFor(ROLES.ADMIN);
     const memberCookie = await cookieFor(ROLES.MEMBER, 'gaurav');
 
@@ -445,11 +445,15 @@ describe('Shared Plate Integration & API', () => {
       })
       .expect(200);
 
-    // Assert custom allocation was automatically reset with explicit flag
-    assert.equal(patchRes.body.allocationReset, true);
-    assert.equal(patchRes.body.data.allocations.morning.mode, 'default');
-    assert.equal(patchRes.body.data.allocations.morning.plates.length, 1); // Only Nikhil is taking now (1 full plate)
+    // The plan is kept (owner requirement: attendance changes never silently reset the
+    // physical plate count). The one plate is now Nikhil's alone, so he pays the full ₹50.
+    assert.equal(patchRes.body.allocationReset, false);
+    assert.deepEqual(patchRes.body.allocationAdjusted, { mealType: 'morning', previousPhysicalPlates: 1, physicalPlates: 1 });
+    assert.equal(patchRes.body.data.allocations.morning.mode, 'custom');
+    assert.equal(patchRes.body.data.allocations.morning.plates.length, 1);
+    assert.equal(patchRes.body.data.allocations.morning.plates[0].shares.nikhil, 6);
     assert.equal(patchRes.body.data.meals.morning.gaurav, 'skip');
+    assert.equal(patchRes.body.data.dailyCostSummary.members.nikhil.morningAmountPaise, 5000);
   });
 
   test('Requirement 141: Authorization checks for shared plate allocation', async () => {

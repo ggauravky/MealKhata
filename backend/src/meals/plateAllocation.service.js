@@ -413,3 +413,56 @@ export function createPresetAllocation(presetName, { participants, members, full
       throw new Error(`Unsupported preset: ${presetName}`);
   }
 }
+
+/**
+ * Keeps a custom plate plan when one student's attendance changes, instead of discarding it.
+ * The number of physical plates is preserved; the plates are re-shared equally (in sixths)
+ * among everyone still eating. The count only falls when fewer people remain than plates,
+ * because one person cannot be charged for more than one plate. Returns null when nobody
+ * is left (no plates, no charge).
+ *
+ * @returns {{ allocation: { mode: 'custom', plates: Array<{ shares: Record<string, number> }> } | null,
+ *   physicalPlates: number, previousPhysicalPlates: number }}
+ */
+export function rebalanceCustomAllocation({ allocation, participants, memberId, toStatus }) {
+  const participantIds = resolveMealParticipants(participants);
+  const plates = Array.isArray(allocation?.plates) ? allocation.plates : [];
+  const previousPhysicalPlates = plates.length;
+  const units = calculateMemberShareUnits({ plates }, { participants: participantIds });
+  const eaters = new Set(participantIds.filter((id) => units[id] > 0));
+  if (toStatus === 'taking') eaters.add(memberId);
+  else eaters.delete(memberId);
+
+  const ordered = participantIds.filter((id) => eaters.has(id));
+  const plateCount = Math.min(previousPhysicalPlates, ordered.length);
+  if (plateCount === 0) return { allocation: null, physicalPlates: 0, previousPhysicalPlates };
+
+  // Equal share of plateCount * 6 units; leftover sixths go to the first students in roster order.
+  const totalUnits = plateCount * SHARE_UNITS_PER_PLATE;
+  const base = Math.floor(totalUnits / ordered.length);
+  let leftover = totalUnits - base * ordered.length;
+  const perStudent = ordered.map((id) => {
+    const extra = leftover > 0 ? 1 : 0;
+    leftover -= extra;
+    return [id, base + extra];
+  });
+
+  // Fill plates in order; a student's share may continue onto the next plate.
+  const nextPlates = Array.from({ length: plateCount }, () => ({ shares: {} }));
+  let plateIndex = 0;
+  let room = SHARE_UNITS_PER_PLATE;
+  for (const [id, share] of perStudent) {
+    let remaining = share;
+    while (remaining > 0) {
+      const take = Math.min(remaining, room);
+      nextPlates[plateIndex].shares[id] = (nextPlates[plateIndex].shares[id] ?? 0) + take;
+      remaining -= take;
+      room -= take;
+      if (room === 0) { plateIndex += 1; room = SHARE_UNITS_PER_PLATE; }
+    }
+  }
+  const dense = nextPlates.map((plate) => ({
+    shares: Object.fromEntries(participantIds.map((id) => [id, plate.shares[id] ?? 0])),
+  }));
+  return { allocation: { mode: ALLOCATION_MODES.CUSTOM, plates: dense }, physicalPlates: plateCount, previousPhysicalPlates };
+}

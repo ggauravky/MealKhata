@@ -115,7 +115,7 @@ const allocationChangeSchema = new mongoose.Schema(
     mealType: { type: String, enum: MEAL_TYPES, required: true },
     changeType: {
       type: String,
-      enum: ['set', 'clear', 'reset_on_status_change'],
+      enum: ['set', 'clear', 'reset_on_status_change', 'adjust_on_status_change'],
       required: true,
       default: 'set',
     },

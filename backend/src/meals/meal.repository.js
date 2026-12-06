@@ -109,12 +109,14 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     revision,
     statusChange,
     allocationResetChange,
+    nextAllocation = null,
   }, { session } = {}) {
     await assertKnownStatusPath(path, resolver);
     const update = {
       $set: {
         [path]: toStatus,
-        [`allocations.${mealType}`]: null,
+        // The adjusted plan when attendance changes; null clears it (no one left eating).
+        [`allocations.${mealType}`]: nextAllocation,
       },
       $inc: { revision: 1 },
       $push: { changes: statusChange },

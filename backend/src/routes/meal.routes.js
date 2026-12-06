@@ -365,7 +365,7 @@ export function createMealRouter({
             revision: result.data.revision,
             updatedAt: result.data.updatedAt,
           };
-          if (result.allocationReset) {
+          if (result.allocationReset || result.allocationAdjusted) {
             payload.allocationChanged = true;
           }
           broadcast(payload);
@@ -375,6 +375,7 @@ export function createMealRouter({
           success: true,
           changed: result.changed,
           allocationReset: Boolean(result.allocationReset),
+          allocationAdjusted: result.allocationAdjusted ?? null,
           data: withPermissions(result.data, req, now(), timezone),
         });
       } catch (error) {
