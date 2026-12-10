@@ -43,6 +43,16 @@ export function assertCurrentMealSchema(document) {
   return document;
 }
 
+/**
+ * Removes a student who stopped eating from a pending plate-plan review. Returns undefined when
+ * the review is unaffected, null when nobody is left to review, or the narrowed review.
+ */
+function settleReviewFor(review, memberId) {
+  if (!review || !review.memberIds?.includes(memberId)) return undefined;
+  const memberIds = review.memberIds.filter((id) => id !== memberId);
+  return memberIds.length ? { ...review, memberIds } : null;
+}
+
 export function createMealService({
   repository = mealRepository,
   settlements = null,
@@ -201,24 +211,58 @@ export function createMealService({
             }
           }
 
-          if (hasCustomAllocation) {
-            // Keep the shared-plate plan: same number of physical plates, re-shared equally
-            // among everyone still eating (never silently fall back to one plate each).
-            const participants = await participantsForDay(currentDocument, date);
-            const rebalanced = rebalanceCustomAllocation({
-              allocation: currentAllocation, participants, memberId, toStatus: status,
-            });
-            const allocationResetChange = {
-              changedAt,
-              actorRole,
-              actorMemberId: actorMemberId ?? null,
-              mealType,
-              changeType: 'adjust_on_status_change',
-              from: currentAllocation,
-              to: rebalanced.allocation,
-              reason: `${memberId} changed to ${status}: ${rebalanced.previousPhysicalPlates} plate(s) kept as `
-                + `${rebalanced.physicalPlates}, shared equally`,
+          const currentReview = currentDocument.allocationReview?.[mealType] ?? null;
+          const isEating = status === 'taking';
+          const auditEntry = (changeType, from, to, reason) => ({
+            changedAt, actorRole, actorMemberId: actorMemberId ?? null, mealType, changeType, from, to, reason,
+          });
+          const flagReview = (reason, previousAllocation) => {
+            const memberIds = [...new Set([...(currentReview?.memberIds ?? []), memberId])];
+            return {
+              flaggedAt: changedAt,
+              reason: currentReview?.reason ?? reason,
+              memberIds,
+              previousAllocation: currentReview?.previousAllocation ?? previousAllocation ?? null,
             };
+          };
+
+          if (hasCustomAllocation) {
+            const participants = await participantsForDay(currentDocument, date);
+            const units = calculateMemberShareUnits({ plates: currentAllocation.plates }, { participants });
+            const holdsShare = (units[memberId] ?? 0) > 0;
+            let nextAllocation = currentAllocation;
+            let allocationChange = null;
+            let review;
+            let allocationAdjusted;
+            let planReviewRequired = null;
+
+            if (isEating && !holdsShare) {
+              // A student who was not on the plan started eating. The app cannot know whether
+              // they shared the existing plates or had their own, so the plan is left exactly as
+              // it is and the meal is flagged until an admin confirms the plates.
+              review = flagReview('new_eater', null);
+              allocationChange = auditEntry('review_required', currentAllocation, currentAllocation,
+                `${memberId} started eating; plate plan needs review`);
+              planReviewRequired = { mealType, reason: review.reason, memberIds: review.memberIds };
+            } else if (!isEating && holdsShare) {
+              // Keep the shared-plate plan: same number of physical plates, re-shared equally
+              // among everyone still eating (never silently fall back to one plate each).
+              const rebalanced = rebalanceCustomAllocation({
+                allocation: currentAllocation, participants, memberId, toStatus: status,
+              });
+              nextAllocation = rebalanced.allocation;
+              allocationChange = auditEntry('adjust_on_status_change', currentAllocation, rebalanced.allocation,
+                `${memberId} changed to ${status}: ${rebalanced.previousPhysicalPlates} plate(s) kept as `
+                  + `${rebalanced.physicalPlates}, shared equally`);
+              allocationAdjusted = {
+                mealType,
+                previousPhysicalPlates: rebalanced.previousPhysicalPlates,
+                physicalPlates: rebalanced.physicalPlates,
+              };
+              review = settleReviewFor(currentReview, memberId);
+            } else if (!isEating) {
+              review = settleReviewFor(currentReview, memberId);
+            }
 
             await guard({ current: currentDocument });
             const updated = await repository.updateMealStatusWithAllocationReset({
@@ -229,23 +273,43 @@ export function createMealService({
               mealType,
               revision: currentDocument.revision,
               statusChange,
-              allocationResetChange,
-              nextAllocation: rebalanced.allocation,
+              allocationResetChange: allocationChange,
+              nextAllocation,
+              review,
             }, { session });
 
             if (updated) {
               return {
                 changed: true,
                 allocationReset: false,
-                allocationAdjusted: {
-                  mealType,
-                  previousPhysicalPlates: rebalanced.previousPhysicalPlates,
-                  physicalPlates: rebalanced.physicalPlates,
-                },
+                ...(allocationAdjusted ? { allocationAdjusted } : {}),
+                ...(planReviewRequired ? { planReviewRequired } : {}),
                 data: await serializeDay(updated, date),
               };
             }
           } else {
+            let review;
+            let allocationChange = null;
+            let planReviewRequired = null;
+            if (isEating) {
+              // A shared plan that was dropped because everyone skipped is not silently replaced
+              // by one plate each when people come back: the meal is flagged for review.
+              const lastPlanChange = [...(currentDocument.allocationChanges ?? [])].reverse()
+                .find((change) => change.mealType === mealType && change.changeType !== 'review_required');
+              const planDropped = lastPlanChange?.changeType === 'adjust_on_status_change'
+                && lastPlanChange.to == null && lastPlanChange.from?.mode === 'custom';
+              if (currentReview || planDropped) {
+                review = flagReview('plan_dropped', planDropped ? lastPlanChange.from : null);
+                planReviewRequired = { mealType, reason: review.reason, memberIds: review.memberIds };
+                if (!currentReview) {
+                  allocationChange = auditEntry('review_required', null, null,
+                    `${memberId} started eating after the shared plan was dropped; plate plan needs review`);
+                }
+              }
+            } else {
+              review = settleReviewFor(currentReview, memberId);
+            }
+
             await guard({ current: currentDocument });
             const updated = await repository.updateIfCurrent({
               date,
@@ -254,12 +318,16 @@ export function createMealService({
               to: status,
               revision: currentDocument.revision,
               change: statusChange,
+              mealType,
+              review,
+              allocationChange,
             }, { session });
 
             if (updated) {
               return {
                 changed: true,
                 allocationReset: false,
+                ...(planReviewRequired ? { planReviewRequired } : {}),
                 data: await serializeDay(updated, date),
               };
             }
@@ -305,6 +373,18 @@ export function createMealService({
         maxPhysicalPlates: resolvePhysicalPlateLimit(participantIds.length),
       });
       const derivedStatuses = deriveParticipationStatuses(validatedAllocation, { participants: participantIds });
+      // "Individual" (one full plate per student eating) is not stored as a plate list: billing
+      // always derives it from attendance, so a stored snapshot could only drift from the bill.
+      const storedAllocation = validatedAllocation.mode === 'custom' ? validatedAllocation : null;
+      // Saving a plan sets each student to Taking or Skip; every flip is audited.
+      const attendanceChangesFrom = (currentStatuses) => participantIds.flatMap((studentId) => {
+        const from = currentStatuses?.[studentId] ?? DEFAULT_MEAL_STATUS;
+        const to = derivedStatuses[studentId];
+        return from === to ? [] : [{
+          changedAt, actorRole, actorMemberId: actorMemberId ?? null, mealType, memberId: studentId, from, to,
+        }];
+      });
+      const summarize = (changes) => changes.map(({ memberId: id, from, to }) => ({ memberId: id, from, to }));
 
       if (stays && validatedAllocation.plates) {
         for (const [mId, units] of Object.entries(calculateMemberShareUnits(validatedAllocation, { participants: participantIds }))) {
@@ -337,25 +417,28 @@ export function createMealService({
             changeType: 'set',
             from: currentAllocation,
             to: validatedAllocation,
-            reason: null,
+            reason: storedAllocation ? null : 'Individual: one full plate per student eating',
           };
 
           if (!currentDocument) {
             const newDocument = await createDefaultDayForDate(date);
+            const statusChanges = attendanceChangesFrom(newDocument.meals[mealType]);
             newDocument.allocations = {
               morning: null,
               night: null,
-              [mealType]: validatedAllocation,
+              [mealType]: storedAllocation,
             };
             newDocument.meals[mealType] = derivedStatuses;
             newDocument.revision = 1;
             newDocument.allocationChanges = [allocationChange];
+            newDocument.changes = [...(newDocument.changes ?? []), ...statusChanges];
 
             try {
               await guard({ current: currentDocument });
               const created = await repository.create(newDocument, { session });
               return {
                 changed: true,
+                attendanceChanges: summarize(statusChanges),
                 data: await serializeDay(created, date),
               };
             } catch (error) {
@@ -367,19 +450,22 @@ export function createMealService({
             }
           }
 
+          const statusChanges = attendanceChangesFrom(currentDocument.meals?.[mealType]);
           await guard({ current: currentDocument });
           const updated = await repository.updateAllocationIfCurrent({
             date,
             mealType,
-            allocation: validatedAllocation,
+            allocation: storedAllocation,
             derivedStatuses,
             revision: currentDocument.revision,
             allocationChange,
+            statusChanges,
           }, { session });
 
           if (updated) {
             return {
               changed: true,
+              attendanceChanges: summarize(statusChanges),
               data: await serializeDay(updated, date),
             };
           }
@@ -415,8 +501,9 @@ export function createMealService({
             if (attempt > 0 && session) throw concurrentWriteConflict();
             const currentDocument = await repository.findByDate(date, { session });
           const currentAllocation = currentDocument?.allocations?.[mealType] ?? null;
+          const pendingReview = currentDocument?.allocationReview?.[mealType] ?? null;
 
-          if (!currentAllocation) {
+          if (!currentAllocation && !pendingReview) {
             return {
               changed: false,
               data: await serializeDay(currentDocument, date),

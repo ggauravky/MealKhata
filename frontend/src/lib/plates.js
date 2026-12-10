@@ -103,6 +103,16 @@ export function validatePlateAllocation(allocation, { participants = participant
     }
   }
 
+  // "Individual" means one full plate per student eating; shared plates belong to a custom plan.
+  if (mode === ALLOCATION_MODES.DEFAULT) {
+    for (let i = 0; i < plates.length; i += 1) {
+      const owners = participantIds.filter((id) => (plates[i].shares[id] ?? 0) > 0);
+      if (owners.length !== 1 || plates[i].shares[owners[0]] !== SHARE_UNITS_PER_PLATE) {
+        throw new Error(`Individual plans give each student one full plate; plate #${i + 1} is shared`);
+      }
+    }
+  }
+
   return {
     mode,
     plates: plates.map((plate) => ({

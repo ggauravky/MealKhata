@@ -16,6 +16,16 @@ function serializeDate(value) {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
+function serializePlanReview(review) {
+  if (!review) return null;
+  return {
+    reason: review.reason,
+    memberIds: [...(review.memberIds ?? [])],
+    flaggedAt: serializeDate(review.flaggedAt),
+    previousAllocation: review.previousAllocation ?? null,
+  };
+}
+
 export function serializeMealDay(
   document,
   date,
@@ -110,6 +120,10 @@ export function serializeMealDay(
     allocations: {
       morning: serializeAllocation('morning', morningAllocation, morningCost),
       night: serializeAllocation('night', nightAllocation, nightCost),
+    },
+    planReview: {
+      morning: serializePlanReview(source.allocationReview?.morning),
+      night: serializePlanReview(source.allocationReview?.night),
     },
     pricing: {
       morning: {

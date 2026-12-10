@@ -13,6 +13,10 @@ function setPathValue(document, path, value) {
   target[finalKey] = value;
 }
 
+function setReview(document, mealType, review) {
+  document.allocationReview = { morning: null, night: null, ...(document.allocationReview ?? {}), [mealType]: clone(review) };
+}
+
 export class InMemoryMealRepository {
   constructor() {
     this.documents = new Map();
@@ -55,7 +59,7 @@ export class InMemoryMealRepository {
     return clone(document);
   }
 
-  async updateIfCurrent({ date, path, from, to, revision, change }) {
+  async updateIfCurrent({ date, path, from, to, revision, change, mealType = null, review, allocationChange = null }) {
     if (this.failWrites) {
       throw new Error('simulated database outage');
     }
@@ -67,6 +71,8 @@ export class InMemoryMealRepository {
     }
 
     setPathValue(document, path, to);
+    if (review !== undefined && mealType) setReview(document, mealType, review);
+    if (allocationChange) (document.allocationChanges ??= []).push(clone(allocationChange));
     document.revision += 1;
     document.changes.push(clone(change));
     document.updatedAt = new Date();
@@ -80,6 +86,7 @@ export class InMemoryMealRepository {
     derivedStatuses,
     revision,
     allocationChange,
+    statusChanges = [],
   }) {
     if (this.failWrites) {
       throw new Error('simulated database outage');
@@ -90,6 +97,8 @@ export class InMemoryMealRepository {
       return null;
     }
 
+    setReview(document, mealType, null);
+    if (statusChanges.length) (document.changes ??= []).push(...clone(statusChanges));
     if (!document.allocations) {
       document.allocations = { morning: null, night: null };
     }
@@ -124,6 +133,7 @@ export class InMemoryMealRepository {
     if (document.allocations) {
       document.allocations[mealType] = null;
     }
+    setReview(document, mealType, null);
 
     if (!document.allocationChanges) {
       document.allocationChanges = [];
@@ -148,6 +158,7 @@ export class InMemoryMealRepository {
     statusChange,
     allocationResetChange,
     nextAllocation = null,
+    review,
   }) {
     if (this.failWrites) {
       throw new Error('simulated database outage');
@@ -167,6 +178,7 @@ export class InMemoryMealRepository {
     // Mirrors meal.repository: store the adjusted plan, or null when nobody is left eating.
     const type = mealType || path.split('.')[1];
     document.allocations = { ...(document.allocations ?? {}), [type]: nextAllocation ? structuredClone(nextAllocation) : null };
+    if (review !== undefined) setReview(document, type, review);
 
     if (!document.changes) {
       document.changes = [];

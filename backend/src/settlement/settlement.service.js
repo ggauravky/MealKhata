@@ -7,6 +7,7 @@ import { monthlySettlementRepository } from './monthlySettlement.repository.js';
 import { serializeSettlement, serializeSettlementHistory } from './monthlySettlement.serializer.js';
 import { studentResolver } from '../students/studentResolver.service.js';
 import { financialBoundaryService } from '../finance/financialBoundary.service.js';
+import { mealRepository } from '../meals/meal.repository.js';
 
 export function createSettlementService({
   reports = reportService,
@@ -14,6 +15,7 @@ export function createSettlementService({
   repository = monthlySettlementRepository,
   students = null,
   boundary = null,
+  meals = null,
   now = () => new Date(),
 } = {}) {
   return Object.freeze({
@@ -107,6 +109,23 @@ export function createSettlementService({
             amountPaise: memberSummary.overpaidAmountPaise,
             message: `Blocked: ${name} is overpaid. Correct the payment ledger before closing.`,
           });
+        }
+      }
+
+      if (meals) {
+        // A meal whose plate plan is waiting for an admin to confirm cannot be billed with certainty.
+        const days = await meals.findInDateRange(`${month}-01`, `${month}-31`);
+        for (const day of days ?? []) {
+          for (const mealType of ['morning', 'night']) {
+            if (day.allocationReview?.[mealType]) {
+              blockers.push({
+                type: 'plate_plan_review',
+                date: day.date,
+                mealType,
+                message: `Plate plan for ${day.date} ${mealType} needs review before closing.`,
+              });
+            }
+          }
         }
       }
 
@@ -266,4 +285,6 @@ export function createSettlementService({
   });
 }
 
-export const settlementService = createSettlementService({ students: studentResolver, boundary: financialBoundaryService });
+export const settlementService = createSettlementService({
+  students: studentResolver, boundary: financialBoundaryService, meals: mealRepository,
+});
