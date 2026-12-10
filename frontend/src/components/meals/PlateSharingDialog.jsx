@@ -6,6 +6,7 @@ import { formatPaise } from '../../lib/money.js';
 import {
   formatPlateFraction,
   createPresetAllocation,
+  deriveParticipationStatuses,
   PRESET_NAMES,
   splitMealCost,
   validatePlateAllocation,
@@ -46,6 +47,7 @@ export function PlateSharingDialog({
   mealType,
   currentAllocation = null,
   currentMeals = {},
+  planReview = null,
   participants = [],
   maxPhysicalPlates,
   effectivePricePaise,
@@ -58,12 +60,12 @@ export function PlateSharingDialog({
   const memberIds = useMemo(() => participants.map((student) => student.id), [participants]);
   const initialSelected = memberIds.filter((id) => currentMeals[id] === 'taking');
 
-  const [preset, setPreset] = useState(() => {
-    if (currentAllocation && currentAllocation.mode === 'custom') {
-      return 'custom';
-    }
-    return 'individual';
-  });
+  // A shared plan removed because everyone skipped is offered back for the admin to confirm.
+  const previousPlan = currentAllocation?.mode !== 'custom'
+    && planReview?.previousAllocation?.mode === 'custom' ? planReview.previousAllocation : null;
+  const startingPlan = currentAllocation?.mode === 'custom' ? currentAllocation : previousPlan;
+
+  const [preset, setPreset] = useState(() => (startingPlan ? 'custom' : 'individual'));
 
   // Sub-parameters for presets
   const [selectedMembers, setSelectedMembers] = useState(initialSelected);
@@ -71,12 +73,8 @@ export function PlateSharingDialog({
 
   // Custom plates state
   const [customPlates, setCustomPlates] = useState(() => {
-    if (
-      currentAllocation?.mode === 'custom' &&
-      Array.isArray(currentAllocation.plates) &&
-      currentAllocation.plates.length > 0
-    ) {
-      return currentAllocation.plates.map((p) => ({
+    if (Array.isArray(startingPlan?.plates) && startingPlan.plates.length > 0) {
+      return startingPlan.plates.map((p) => ({
         shares: { ...p.shares },
       }));
     }
@@ -138,6 +136,22 @@ export function PlateSharingDialog({
     }
   }, [date, mealType, computedAllocation, effectivePricePaise, memberIds, validationResult.valid]);
 
+  // Saving an identical plan does nothing, so Save waits for a real change (or a pending review).
+  const planKey = (allocation) => (allocation?.plates ?? [])
+    .map((plate) => memberIds.map((id) => plate.shares?.[id] ?? 0).join(',')).join('|');
+  const isUnchanged = Boolean(computedAllocation) && !planReview
+    && computedAllocation.mode === (currentAllocation?.mode ?? 'default')
+    && planKey(computedAllocation) === planKey(currentAllocation);
+
+  // Attendance this plan will set: students on a plate become Taking, everyone else Skip.
+  const attendanceFlips = useMemo(() => {
+    if (!computedAllocation || !validationResult.valid) return [];
+    const derived = deriveParticipationStatuses(computedAllocation, { participants: memberIds });
+    return participants
+      .filter((student) => (currentMeals[student.id] ?? 'not_set') !== derived[student.id])
+      .map((student) => ({ name: student.name, to: derived[student.id] }));
+  }, [computedAllocation, validationResult.valid, memberIds, participants, currentMeals]);
+
   // Custom plate handlers
   const handleAddPlate = () => {
     if (customPlates.length >= maxPhysicalPlates) return;
@@ -194,7 +208,7 @@ export function PlateSharingDialog({
         plates: computedAllocation.plates,
         expectedRevision: baseRevision,
       });
-      onSaved?.(response.data);
+      onSaved?.(response.data, response.attendanceChanges ?? []);
       onClose();
     } catch (err) {
       if (err.status === 409 || err.statusCode === 409) {
@@ -453,6 +467,24 @@ export function PlateSharingDialog({
           )}
         </div>
 
+        {planReview && (
+          <div className="mt-3 flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {planReview.reason === 'plan_dropped'
+                ? 'The shared plan was removed when everyone skipped. It is shown here again; confirm or change it.'
+                : 'Someone started eating who is not on these plates. Add them to a plate or give them their own, then save.'}
+            </span>
+          </div>
+        )}
+
+        {attendanceFlips.length > 0 && (
+          <p role="status" className="mt-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
+            Saving also changes attendance:{' '}
+            {attendanceFlips.map(({ name, to }) => `${name} → ${to === 'taking' ? 'Taking' : 'Skip'}`).join(', ')}.
+          </p>
+        )}
+
         <DialogFooter className="gap-2 sm:gap-0 pt-4">
           <Button variant="outline" size="sm" onClick={closeDialog} disabled={saving}>
             Cancel
@@ -461,9 +493,10 @@ export function PlateSharingDialog({
             variant="default"
             size="sm"
             onClick={handleSave}
-            disabled={saving || !validationResult.valid || !isOnline}
+            disabled={saving || !validationResult.valid || !isOnline || isUnchanged}
+            title={isUnchanged ? 'Nothing has changed' : undefined}
           >
-            {saving ? 'Saving...' : 'Save allocation'}
+            {saving ? 'Saving...' : attendanceFlips.length > 0 ? 'Save and update attendance' : 'Save allocation'}
           </Button>
         </DialogFooter>
       </DialogContent>

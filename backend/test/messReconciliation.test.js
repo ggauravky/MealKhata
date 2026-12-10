@@ -106,15 +106,25 @@ describe('mess charges match hand-calculated amounts', { concurrency: 1 }, () =>
     assert.equal(day.dailyCostSummary.room.morningAmountPaise, 10000);
     assert.equal(day.dailyCostSummary.members[ids.a].morningAmountPaise, 5000);
     assert.equal(day.dailyCostSummary.members[ids.c].morningAmountPaise, 0);
-    // Meera rejoins: the 2 plates are shared by three again, never 3 separate plates.
-    await set(date, 'morning', ids.c, 'taking');
+    // Meera starts eating again. The app cannot know whether she shared the 2 plates or had her
+    // own, so nothing is guessed: the bill stays at the 2 plates and the meal needs review.
+    const back = await set(date, 'morning', ids.c, 'taking');
+    assert.deepEqual(back.planReviewRequired, { mealType: 'morning', reason: 'new_eater', memberIds: [ids.c] });
     day = await mealService.getDay(date);
     assert.equal(day.allocations.morning.cost.physicalPlates, 2);
+    assert.equal(day.dailyCostSummary.room.morningAmountPaise, 10000);
+    assert.deepEqual(day.planReview.morning.memberIds, [ids.c]);
+    // The admin confirms 2 plates shared by three: ₹100 split 3333/3333/3334, review settled.
+    await mealService.setAllocation({ date, mealType: 'morning', actorRole: 'superadmin', allocation: {
+      mode: 'custom', plates: [{ shares: { [ids.a]: 2, [ids.b]: 2, [ids.c]: 2 } }, { shares: { [ids.a]: 2, [ids.b]: 2, [ids.c]: 2 } }] } });
+    day = await mealService.getDay(date);
+    assert.equal(day.planReview.morning, null);
     assert.equal(day.dailyCostSummary.room.morningAmountPaise, 10000);
     assert.deepEqual([ids.a, ids.b, ids.c].map((id) => day.dailyCostSummary.members[id].morningAmountPaise).sort(),
       [3333, 3333, 3334]);
     const history = (await mongoose.connection.db.collection('meal_days').findOne({ date })).allocationChanges;
-    assert.equal(history.filter((change) => change.changeType === 'adjust_on_status_change').length, 2);
+    assert.equal(history.filter((change) => change.changeType === 'adjust_on_status_change').length, 1);
+    assert.equal(history.filter((change) => change.changeType === 'review_required').length, 1);
   });
 
   test('when everyone on a shared plate stops eating, no plate is charged', async () => {

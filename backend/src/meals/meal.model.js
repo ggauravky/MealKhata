@@ -115,13 +115,26 @@ const allocationChangeSchema = new mongoose.Schema(
     mealType: { type: String, enum: MEAL_TYPES, required: true },
     changeType: {
       type: String,
-      enum: ['set', 'clear', 'reset_on_status_change', 'adjust_on_status_change'],
+      enum: ['set', 'clear', 'reset_on_status_change', 'adjust_on_status_change', 'review_required'],
       required: true,
       default: 'set',
     },
     from: { type: mongoose.Schema.Types.Mixed, required: false, default: null },
     to: { type: mongoose.Schema.Types.Mixed, required: false, default: null },
     reason: { type: String, required: false, default: null },
+  },
+  { _id: false, strict: 'throw' },
+);
+
+// Set when attendance changes in a way the stored plate plan cannot settle on its own
+// (a new student starts eating on a shared plan, or a shared plan was dropped because
+// everyone skipped and someone came back). Cleared when an admin saves or resets the plan.
+const allocationReviewSchema = new mongoose.Schema(
+  {
+    flaggedAt: { type: Date, required: true },
+    reason: { type: String, enum: ['new_eater', 'plan_dropped'], required: true },
+    memberIds: { type: [String], required: true, default: () => [] },
+    previousAllocation: { type: mongoose.Schema.Types.Mixed, required: false, default: null },
   },
   { _id: false, strict: 'throw' },
 );
@@ -203,6 +216,10 @@ const mealDaySchema = new mongoose.Schema(
     allocations: {
       morning: { type: mealAllocationSchema, required: false, default: null },
       night: { type: mealAllocationSchema, required: false, default: null },
+    },
+    allocationReview: {
+      morning: { type: allocationReviewSchema, required: false, default: null },
+      night: { type: allocationReviewSchema, required: false, default: null },
     },
     priceOverrides: {
       morning: { type: mealPriceOverrideSchema, required: false, default: null },

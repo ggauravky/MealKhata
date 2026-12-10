@@ -90,7 +90,13 @@ export function AdminPage() {
       });
       mealDay.applyServerData(response.data);
 
-      if (response.allocationAdjusted) {
+      if (response.planReviewRequired) {
+        const mealLabel = mealType === 'morning' ? 'Morning' : 'Night';
+        setSaveMessage(`${mealLabel}: attendance saved. Confirm the plate plan — the bill is unchanged until you do.`);
+        setSharingReset(null);
+        // A new eater on a shared plan: open the plan so the admin decides the plate count now.
+        if (canConfigureSharing && !sharingMealType) setSharingMealType(mealType);
+      } else if (response.allocationAdjusted) {
         const { physicalPlates, previousPhysicalPlates } = response.allocationAdjusted;
         const mealLabel = mealType === 'morning' ? 'Morning' : 'Night';
         setSaveMessage(physicalPlates === 0
@@ -239,6 +245,30 @@ export function AdminPage() {
             </div>
           )}
 
+          {['morning', 'night'].filter((type) => mealDay.data?.planReview?.[type]).map((type) => {
+            const review = mealDay.data.planReview[type];
+            const names = review.memberIds
+              .map((id) => dayParticipants.find((student) => student.id === id)?.name ?? id).join(', ');
+            return (
+              <div
+                key={`review-${type}`}
+                role="alert"
+                className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                <span>
+                  <strong>{type === 'morning' ? 'Morning' : 'Night'} plate plan needs review.</strong>{' '}
+                  {review.reason === 'plan_dropped'
+                    ? `${names} started eating again after the shared plan was removed. Each is billed a full plate until you confirm.`
+                    : `${names} started eating but ${review.memberIds.length === 1 ? 'is' : 'are'} not on the shared plates, so ${review.memberIds.length === 1 ? 'is' : 'are'} not billed yet.`}
+                  {' '}The month cannot be closed until this is confirmed.
+                </span>
+                {canConfigureSharing && (
+                  <Button size="sm" className="shrink-0" onClick={() => setSharingMealType(type)}>Review plates</Button>
+                )}
+              </div>
+            );
+          })}
+
           {sharingReset && sharingReset.date === displayedDate && (
             <div
               role="alert"
@@ -338,11 +368,15 @@ export function AdminPage() {
           expectedRevision={mealDay.data.revision}
           currentAllocation={mealDay.data.allocations?.[sharingMealType]}
           currentMeals={mealDay.data.meals?.[sharingMealType]}
+          planReview={mealDay.data.planReview?.[sharingMealType] ?? null}
           onClose={() => setSharingMealType(null)}
           onConflict={mealDay.refresh}
-          onSaved={(updatedMealDay) => {
+          onSaved={(updatedMealDay, attendanceChanges = []) => {
             mealDay.applyServerData(updatedMealDay);
-            setSaveMessage('Plate sharing allocation saved.');
+            const flipped = attendanceChanges.length
+              ? ` Attendance updated: ${attendanceChanges.map(({ memberId: id, to }) => `${dayParticipants.find((student) => student.id === id)?.name ?? id} → ${to === 'taking' ? 'Taking' : 'Skip'}`).join(', ')}.`
+              : '';
+            setSaveMessage(`Plate sharing allocation saved.${flipped}`);
             history.refresh();
           }}
         />

@@ -176,6 +176,7 @@ export function createMealRouter({
         return res.json({
           success: true,
           changed: result.changed,
+          attendanceChanges: result.attendanceChanges ?? [],
           data: withPermissions(result.data, req, now(), timezone),
         });
       } catch (error) {
@@ -365,7 +366,7 @@ export function createMealRouter({
             revision: result.data.revision,
             updatedAt: result.data.updatedAt,
           };
-          if (result.allocationReset || result.allocationAdjusted) {
+          if (result.allocationReset || result.allocationAdjusted || result.planReviewRequired) {
             payload.allocationChanged = true;
           }
           broadcast(payload);
@@ -376,6 +377,7 @@ export function createMealRouter({
           changed: result.changed,
           allocationReset: Boolean(result.allocationReset),
           allocationAdjusted: result.allocationAdjusted ?? null,
+          planReviewRequired: result.planReviewRequired ?? null,
           data: withPermissions(result.data, req, now(), timezone),
         });
       } catch (error) {

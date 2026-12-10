@@ -70,7 +70,7 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
 
   async findInDateRange(startDate, endDate) {
     return model.find({ date: { $gte: startDate, $lte: endDate } })
-      .select({ date: 1, schemaVersion: 1, participantOrder: 1, financialClassification: 1, cutoverClassificationSource: 1, importedFromLegacy: 1, meals: 1, allocations: 1, priceOverrides: 1, revision: 1, changes: 1, allocationChanges: 1, priceChanges: 1, createdAt: 1, updatedAt: 1, _id: 0 })
+      .select({ date: 1, schemaVersion: 1, participantOrder: 1, financialClassification: 1, cutoverClassificationSource: 1, importedFromLegacy: 1, meals: 1, allocations: 1, allocationReview: 1, priceOverrides: 1, revision: 1, changes: 1, allocationChanges: 1, priceChanges: 1, createdAt: 1, updatedAt: 1, _id: 0 })
       .lean()
       .exec();
   },
@@ -85,15 +85,18 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     return toPlainObject(await model.create(newDay));
   },
 
-  async updateIfCurrent({ date, path, from, to, revision, change }, { session } = {}) {
+  async updateIfCurrent({
+    date, path, from, to, revision, change, mealType = null, review, allocationChange = null,
+  }, { session } = {}) {
     await assertKnownStatusPath(path, resolver);
+    const $set = { [path]: to };
+    // review: undefined leaves the meal's review flag untouched; null clears it.
+    if (review !== undefined && mealType) $set[`allocationReview.${mealType}`] = review;
+    const $push = { changes: change };
+    if (allocationChange) $push.allocationChanges = allocationChange;
     return model.findOneAndUpdate(
       { date, revision, [path]: from },
-      {
-        $set: { [path]: to },
-        $inc: { revision: 1 },
-        $push: { changes: change },
-      },
+      { $set, $inc: { revision: 1 }, $push },
       { returnDocument: 'after', runValidators: true, ...(session ? { session } : {}) },
     )
       .lean()
@@ -110,6 +113,7 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     statusChange,
     allocationResetChange,
     nextAllocation = null,
+    review,
   }, { session } = {}) {
     await assertKnownStatusPath(path, resolver);
     const update = {
@@ -121,6 +125,7 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
       $inc: { revision: 1 },
       $push: { changes: statusChange },
     };
+    if (review !== undefined) update.$set[`allocationReview.${mealType}`] = review;
 
     if (allocationResetChange) {
       update.$push.allocationChanges = allocationResetChange;
@@ -142,6 +147,7 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     derivedStatuses,
     revision,
     allocationChange,
+    statusChanges = [],
   }, { session } = {}) {
     await assertKnownParticipants({
       schemaVersion: 3,
@@ -150,6 +156,8 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     }, resolver);
     const $set = {
       [`allocations.${mealType}`]: allocation,
+      // An admin saving the plan settles any pending review for this meal.
+      [`allocationReview.${mealType}`]: null,
     };
 
     if (derivedStatuses) {
@@ -163,7 +171,11 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
       {
         $set,
         $inc: { revision: 1 },
-        $push: { allocationChanges: allocationChange },
+        $push: {
+          allocationChanges: allocationChange,
+          // Every attendance flip caused by the plan is audited like a normal status change.
+          ...(statusChanges.length ? { changes: { $each: statusChanges } } : {}),
+        },
       },
       { returnDocument: 'after', runValidators: true, ...(session ? { session } : {}) },
     )
@@ -175,7 +187,7 @@ export function createMealRepository({ model = MealDay, resolver = studentResolv
     return model.findOneAndUpdate(
       { date, revision },
       {
-        $set: { [`allocations.${mealType}`]: null },
+        $set: { [`allocations.${mealType}`]: null, [`allocationReview.${mealType}`]: null },
         $inc: { revision: 1 },
         $push: { allocationChanges: allocationChange },
       },
